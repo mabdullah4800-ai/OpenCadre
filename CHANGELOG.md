@@ -4,6 +4,7 @@ User-visible changes, newest first. Write each entry for the person it affects.
 
 ## Unreleased
 
+- `opencadre ask claude,codex "your question"` asks another coding agent installed on your computer, read-only, and prints each answer. `--review` sends your git diff and lists the findings by file and line. It needs no hub, and each ask uses your own plan with that tool. See `docs/ask.md`.
 - Running your own hub needs no configuration. `npm run quickstart` builds the hub, starts it for this computer only and prints a sign-in link. A hub with no public address set now prints `http://localhost:<port>` in connect commands and, in Docker, sign-in links, where it printed an address that never worked. The `opencadre` CLI, run with no `--hub` on a computer that is not connected yet, uses `http://localhost:8787`. For any other name or a proxy, set `OPENCADRE_PUBLIC_HUB_URL`: links no longer follow the request's Host header unless it names this machine. `OPENCADRE_HOST` chooses the address the hub listens on.
 - Installing the hub needs no C++ compiler any more. On Windows without Visual Studio, `npm install` stopped while compiling `better-sqlite3`, which ships ready-made binaries. On a system those don't cover, compile it with `npm explore better-sqlite3 -- npm run build-release`. `npm run build` also works with npm 12.
 - The approval gate closes more ways around its rules:
