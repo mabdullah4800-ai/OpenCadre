@@ -95,11 +95,12 @@ async function isHub(port) {
   }
 }
 
+const isTaken = async (port) => await answers("127.0.0.1", port) || await answers("::1", port);
+
 /** Stops with a message when the port is not free. Connecting is checked as well as binding: Windows lets this process
  * bind 127.0.0.1 while another holds the same port on every address, and "localhost" can also mean ::1. */
 async function requireFreePort(port) {
-  const taken = await answers("127.0.0.1", port) || await answers("::1", port);
-  const error = taken ? "EADDRINUSE" : await bindError(port);
+  const error = await isTaken(port) ? "EADDRINUSE" : await bindError(port);
   if (!error) return;
   // Two hubs on one database do not see each other's connections, so the other-port command below is not offered here.
   if (error === "EADDRINUSE" && await isHub(port)) {
@@ -113,7 +114,7 @@ To run a second hub beside it, give it its own port (--port) and its own databas
     // A port this computer refuses often has refused neighbours: ports below 1024 on Linux and macOS, blocks on Windows.
     other = 8787;
     for (const candidate of [8787, 18_787, 28_787, 38_787, 48_787]) {
-      if (candidate === port || await bindError(candidate)) continue;
+      if (candidate === port || await isTaken(candidate) || await bindError(candidate)) continue;
       other = candidate;
       break;
     }
