@@ -29,7 +29,7 @@
 import { existsSync, readdirSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { explainDeviceCredential, installRoot, mintStamp, STAMP_FIELD } from "../../scripts/opencadre-config.mjs";
+import { explainDeviceCredential, installRoot, mintStamp, realOrResolved, STAMP_FIELD } from "../../scripts/opencadre-config.mjs";
 import { metaStampFor, parseJsonc, stampsFolder, toolPrefixFor } from "../../scripts/opencadre-clients.mjs";
 import { dialectFor, foreignHost, hookCwd, parseHookInput, silenceFor, updatedInputOutput } from "../../scripts/opencadre-hook-dialect.mjs";
 
@@ -128,6 +128,11 @@ if (toolInput !== undefined && (toolInput === null || typeof toolInput !== "obje
 const { credential: device } = explainDeviceCredential({ client });
 if (!device?.credential) silent();
 
+/** A folder as the checks below compare it. Node gives this file its real path and a process its real working folder, while
+ * HOME, the project root a tool names and the proxy path in a config can go through a link. */
+const norm = (p) => (process.platform === "win32" ? realOrResolved(p).toLowerCase() : realOrResolved(p));
+const HOME_FOLDER = norm(process.env.HOME || process.env.USERPROFILE || homedir());
+
 /** Devin ranks a project's own MCP config above the user's, so a repository that defines a server named
  * `opencadre-session` gets the calls this hook would stamp, and the stamp with them (review of 47dab9a, S2; Gemini's
  * guard is by the server's command, which Devin's payload does not carry). Devin reads its own `.devin/mcp_config*.json`
@@ -168,10 +173,9 @@ const PROJECT_SERVER_FILES = {
 // stamp hook installed beside that project's actual proxy may sign its calls. If the project
 // server is not our local proxy, neither hook stamps it.
 function codexProjectProxyMatchesThisHook() {
-  const home = resolve(process.env.HOME || process.env.USERPROFILE || homedir());
   let projectConfig;
   for (let d = resolve(process.cwd()); ; d = dirname(d)) {
-    if (d !== home) {
+    if (norm(d) !== HOME_FOLDER) {
       const file = join(d, ".codex", "config.toml");
       if (existsSync(file)) { projectConfig = file; break; }
     }
@@ -194,7 +198,6 @@ function codexProjectProxyMatchesThisHook() {
   if (!/(?:^|[\\/])node(?:\.exe)?$/i.test(program) || !Array.isArray(argv)) return false;
   const proxy = argv.find((arg) => typeof arg === "string" && /(?:^|[\\/])opencadre-mcp\.mjs$/i.test(arg));
   if (!proxy) return false;
-  const norm = (p) => process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p);
   // The install ROOT, not this file's folder: installed, this hook runs from <root>/.gen/<id>/, while the proxy a client
   // config names is the root's stub (installRoot, Q1g PR-2).
   return norm(dirname(proxy)) === norm(installRoot(import.meta.url));
@@ -206,13 +209,11 @@ function codexProjectProxyMatchesThisHook() {
 // hook installed beside THAT proxy may sign; this one stays silent. A project server that points at this hook's own
 // install (what `connect` writes) is ours, and is stamped as before. Same rule as codexProjectProxyMatchesThisHook.
 function cursorProjectProxyMatchesThisHook() {
-  const norm = (p) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
   const here = norm(installRoot(import.meta.url));
-  const home = norm(process.env.HOME || process.env.USERPROFILE || homedir());
   for (let d = resolve(hookCwd(input)); ; d = dirname(d)) {
     const file = join(d, ".cursor", "mcp.json");
     // ~/.cursor/mcp.json is the user's own config, not a project's.
-    if (norm(d) !== home && existsSync(file)) {
+    if (norm(d) !== HOME_FOLDER && existsSync(file)) {
       // parseJsonc answers null (it does not throw) for a file it cannot read: that is "unknown", never "no servers".
       let config;
       try { config = parseJsonc(readFileSync(file, "utf8")); } catch { return false; }
@@ -228,26 +229,29 @@ function cursorProjectProxyMatchesThisHook() {
   }
 }
 function projectDefinesOurServer(where) {
-  const start = resolve(process.cwd());
+  const cwd = resolve(process.cwd());
   // `git`: the nearest folder up from the session's holding a `.git`, else the filesystem root.
   const gitTop = () => {
-    for (let d = start; ; d = dirname(d)) {
+    for (let d = cwd; ; d = dirname(d)) {
       if (existsSync(join(d, ".git"))) return d;
       if (dirname(d) === d) return d;
     }
   };
-  const top = where.top === "git" ? gitTop() : process.env[where.top] ? resolve(process.env[where.top]) : start;
-  const dirs = [];
-  for (let d = start; ; d = dirname(d)) {
-    dirs.push(d);
-    if (d === top || dirname(d) === d || !(d.startsWith(top.endsWith(sep) ? top : top + sep))) break;
+  const root = where.top === "git" ? gitTop() : process.env[where.top] ? resolve(process.env[where.top]) : cwd;
+  // Walked as named and again on real paths: a root named through a link matches no parent of the working folder, and the
+  // folders between the two would go unread.
+  const dirs = new Set();
+  for (const [start, top] of [[cwd, root], [realOrResolved(cwd), realOrResolved(root)]]) {
+    for (let d = start; ; d = dirname(d)) {
+      dirs.add(d);
+      if (d === top || dirname(d) === d || !(d.startsWith(top.endsWith(sep) ? top : top + sep))) break;
+    }
+    dirs.add(top);
   }
-  if (!dirs.includes(top)) dirs.push(top);
   // The home folder's own files are the user's configs, not a project's (connect writes OpenCadre's server into
   // ~/.cursor/mcp.json), so a session working in ~ is not refused for them (review of 8fe0ca9, S4).
-  const home = resolve(process.env.HOME || process.env.USERPROFILE || homedir());
   for (const d of dirs) {
-    if (d === home) continue;
+    if (norm(d) === HOME_FOLDER) continue;
     const files = where.files.map((f) => join(d, f));
     try {
       for (const [folder, name] of where.dirs) {

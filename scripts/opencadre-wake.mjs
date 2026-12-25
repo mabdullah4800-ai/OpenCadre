@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { HOST_SESSION_HEADER, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, projectIdentity, readDeviceCredential, resolveHub, resolveNamedAgent, RESOLVE_ONLY_HEADER, SESSION_HEADER } from "./opencadre-config.mjs";
+import { HOST_SESSION_HEADER, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, projectIdentity, readDeviceCredential, resolveHub, resolveNamedAgent, RESOLVE_ONLY_HEADER, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
 import { isPureAck } from "./pure-ack.mjs";
 import { foreignHost, silenceFor } from "./opencadre-hook-dialect.mjs";
 
@@ -357,7 +357,7 @@ function readCreationTime(pid) {
       const ms = Number(String(r.stdout ?? "").trim());
       return Number.isFinite(ms) && ms > 0 ? ms : null;
     }
-    const r = spawnSync("ps", ["-o", "lstart=", "-p", String(Number(pid))], { encoding: "utf8", timeout: 3000, env: { ...process.env, LC_ALL: "C" }, windowsHide: true });
+    const r = spawnSync(systemTool("ps"), ["-o", "lstart=", "-p", String(Number(pid))], { encoding: "utf8", timeout: 3000, env: { ...process.env, LC_ALL: "C" }, windowsHide: true });
     const ms = Date.parse(String(r.stdout ?? "").trim().replace(/\s+/g, " "));
     return Number.isFinite(ms) ? ms : null;
   } catch {

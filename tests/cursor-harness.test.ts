@@ -10,7 +10,7 @@
 //
 // Every describe block has an arm that fails without the change; the comments name it.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { projectHeaders, resolveHub, resolveNamedAgent, STAMP_FIELD, stampActive, mintStamp, stampSignature, verifyStamp } from "../scripts/opencadre-config.mjs";
@@ -365,6 +365,11 @@ describe("Cursor, installed by connect, against a real hub", { timeout: 120_000 
     // KNOWN POSITIVE: the project server connect writes points at this hook's own install, so the call is stamped as
     // this chat, in JSONC with comments as Cursor allows, and alongside unrelated servers.
     writeFileSync(mcpFile, `{\n  // written by opencadre connect\n  "mcpServers": {\n    "github": { "command": "gh-mcp" },\n    "opencadre-project": ${JSON.stringify(server(beside))}\n  }\n}\n`);
+    expect(verifyStamp(credential, await call())).toEqual({ ok: true, sessionId: "conv-prec" });
+    // The same install named through a link is still this install, and another one still is not.
+    const link = path.join(gitProject("CursorLinks"), "bin-link");
+    symlinkSync(bin, link, "junction");
+    writeFileSync(mcpFile, JSON.stringify({ mcpServers: { "opencadre-project": server(path.join(link, "opencadre-mcp.mjs")) } }));
     expect(verifyStamp(credential, await call())).toEqual({ ok: true, sessionId: "conv-prec" });
     // And a project with no OpenCadre server at all is stamped too: nothing to defer to.
     writeFileSync(mcpFile, JSON.stringify({ mcpServers: { github: { command: "gh-mcp" } } }));
