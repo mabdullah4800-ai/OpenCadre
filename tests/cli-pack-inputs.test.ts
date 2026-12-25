@@ -13,7 +13,7 @@
 //
 // Each case packs a copy of the tree that is its own throwaway git repository (so `dirty` has a HEAD to compare with and
 // nothing outside the copy is read), through the copy's own scripts/pack-cli.mjs, as `npm run build` does.
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -68,6 +68,20 @@ beforeAll(() => {
   fixture = repoCopy();
   clean = fixture.pack();
 }, PACK_TIMEOUT);
+
+describe("the tarball npm names", () => {
+  it.each([["an array, as up to npm 11", '[{ filename: "x.tgz" }]'], ["an object by package name, as in npm 12", '{ opencadre: { filename: "x.tgz" } }']])("is read from %s", (_, printed) => {
+    const dest = tmpDir("oc-npm-json-");
+    const npm = path.join(dest, "npm-cli.js");
+    writeFileSync(npm, `require("node:fs").writeFileSync(process.argv[5] + "/x.tgz", "packed"); console.log(JSON.stringify(${printed}));`);
+    vi.stubEnv("npm_execpath", npm);
+    try {
+      expect(realNpmPack("stage", dest).bytes.toString()).toBe("packed");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe("the digest is over what npm packed", () => {
   it("(c) a clean pack re-derives from its own tarball, and names no input dirty", () => {
