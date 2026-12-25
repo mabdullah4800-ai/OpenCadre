@@ -107,7 +107,9 @@ A connected computer starts in Notify: a risky command is recorded and it runs. 
 | Ask | Waits for a person. It is denied if nobody decides within nine minutes (100 seconds in Cline). |
 | Strict | As Ask, without the exceptions below. |
 
-The gate reads the mode from the hub when an agent attempts a risky command. If it cannot reach the hub, or the chat has no OpenCadre session (a Grok subagent, for example), it uses the last mode that computer read for the project: Ask or Strict denies the command, Notify lets it run. So in those two cases, a computer that has not read the mode since you chose Ask still lets commands run.
+The gate reads the mode from the hub when an agent attempts a risky command. If the hub cannot be reached or fails to answer, it uses the last mode that computer read for the project: Ask or Strict denies the command, Notify lets it run. So while the hub is down, a computer that has not read the mode since you chose Ask still lets commands run.
+
+A chat the hub has no session for, such as a Grok subagent, follows the workspace's mode too, but it cannot ask for approval: Ask and Strict deny its risky commands, and Notify runs them without a record. This needs both the hub and the computer's copy of the gate to be up to date ([Upgrading](upgrading.md)). With either one older, such a chat still gets the last mode the computer read.
 
 Ask lets two things through: deleting only build output, such as `rm -rf ./dist` or `node_modules`, and a force push, hard reset or `git clean` on a branch other than `main`, `master`, `production`, `prod` or `release`.
 
