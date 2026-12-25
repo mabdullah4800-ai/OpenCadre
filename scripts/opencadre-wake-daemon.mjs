@@ -7,7 +7,7 @@
 // a standalone process that can drive MULTIPLE wake tiers (T1 lease/rate-limit bookkeeping
 // today; T3 headless-resume adapters; more tiers as docs/design/UNIVERSAL_WAKE.md's later items
 // land) for ONE session at a time. It is not started by install-session-hooks.mjs, not added to
-// any client config, and not part of `npx opencadre connect`. Run it by hand:
+// any client config, and not part of the connect command. Run it by hand:
 //
 //   OPENCADRE_URL=... OPENCADRE_KEY=... node scripts/opencadre-wake-daemon.mjs \
 //     --session-id <sessionId> [--thread-id <threadId>] [--client codex|claude-code]

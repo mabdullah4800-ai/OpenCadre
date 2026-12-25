@@ -156,7 +156,7 @@ describe("Windsurf, installed by connect, against a real hub", { timeout: 120_00
     expect(r.out).toMatch(/mcp=none\(gate-only\)/);
     expect(r.out).not.toMatch(/mcp_config\.json/);
     expect(r.out).not.toMatch(/joins as its own agent/);
-    expect(r.out).toMatch(/Approval gate installed: risky shell commands in Windsurf wait for approval in OpenCadre/);
+    expect(r.out).toMatch(/Approval gate installed: risky shell commands in Windsurf follow the mode set in OpenCadre: Notify, the default, records them/);
     expect(r.code).toBe(0);
   });
 

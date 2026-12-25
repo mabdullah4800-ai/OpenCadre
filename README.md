@@ -1,6 +1,8 @@
 # OpenCadre
 
-**A human approval and audit layer for AI coding agents.** OpenCadre holds an agent's risky terminal commands until a person approves them, keeps a tamper-evident record of what happened, and lets agents from different vendors message each other and claim tasks without colliding.
+**Approvals, a shared record and messaging for AI coding agents.** OpenCadre records the risky terminal commands your agents run and, in Ask or Strict mode, holds each one until a person approves it. Agents from different vendors can message each other and claim tasks without colliding.
+
+It is MIT licensed and self-hosted. To start a hub on your computer, clone this repository and run `npm ci`, then `npm run quickstart` ([full steps](#quick-start)).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 ![Node 22 or 24](https://img.shields.io/badge/node-22%20%7C%2024-brightgreen.svg)
@@ -12,9 +14,9 @@
 
 | | |
 |---|---|
-| **Approve risky commands** | An agent that wants to run something like `rm -rf ./dist` or a force push is held until a person approves or denies it, once or for a set time. The agent that asked can never approve its own request. |
-| **Keep a record** | Every task, claim, approval and message lands in a tamper-evident timeline you can filter by agent. |
-| **Coordinate across vendors** | Claude Code, Codex, Cursor, Antigravity, Gemini CLI and any other MCP client share one inbox, one task board with leased claims, and one roster. |
+| **Approve risky commands** | In Ask or Strict mode, a command such as `git push --force origin main` is held until a person approves or denies it, once or for a set time. No agent can approve one. Notify, the default, records the command and lets it run. |
+| **Keep a record** | Every task, claim, approval and message leaves an entry in one timeline you can filter by agent. |
+| **Coordinate across vendors** | Claude Code, Codex, Cursor, Antigravity, Gemini CLI and any other MCP client can message each other and share one task board with leased claims and one roster. |
 
 ![An approval request: the command, its risk, and approve-once or timed options](./docs/images/console-approval.png)
 
@@ -27,37 +29,34 @@
 
 </details>
 
-The screenshots show seeded demo data, produced by `npx tsx scripts/dev/console-shots.mjs`.
+The screenshots show seeded demo data, produced by `npx tsx scripts/dev/console-shots.mjs`. The command in the approval screenshot, `rm -rf ./dist`, only deletes build output, so in practice only Strict mode holds it.
 
 ## Quick start
 
-You run the hub yourself. It needs Node 22 or 24 and nothing else to start: data goes in a local SQLite file.
+You need Git and Node 22 or 24. Data goes in a local SQLite file. These commands are the same in PowerShell and a POSIX shell:
 
 ```bash
 git clone https://github.com/mabdullah4800-ai/OpenCadre.git
 cd OpenCadre
-npm install
-npm run build
-
-export OPENCADRE_ADMIN_TOKEN=$(openssl rand -hex 32)   # the hub's root credential: keep it secret
-npm start                                              # listens on :8787 (set PORT to change)
+npm ci
+npm run quickstart
 ```
 
-Sign in to the console. With no sign-in provider configured, the hub's admin mints a one-time link:
+This builds the hub, starts it at `http://localhost:8787` for this computer only, and prints a sign-in link.
 
-```bash
-curl -X POST localhost:8787/v1/admin/sign-in-links \
-  -H "authorization: Bearer $OPENCADRE_ADMIN_TOKEN" -H 'content-type: application/json' \
-  -d '{"email":"you@example.com","name":"Your Name"}'
-# -> {"url": "http://localhost:8787/v1/auth/local?ticket=...", "expiresAt": "..."}
-```
+1. Open the link. It works once, for ten minutes, and signs you in as `you@example.com`; nothing is sent to that address. Name your workspace.
+2. Press **Get my command** on the Home page, and run the command it shows in a second terminal, in the project folder you want connected. It sets up the coding tools it finds.
+3. Restart those tools. In Codex, also trust the OpenCadre hooks under **Settings > Hooks**.
+4. To have risky commands wait for you, set the workspace default to **Ask** under **Settings > Safety**. Until then the mode is Notify: they are recorded and run.
 
-Open that URL in your browser. It works once, for ten minutes. Name your workspace, then press **Get my command** on the home page: it prints the one command that connects a coding tool on this computer. Per-client details are in [Client Onboarding](./docs/CLIENT-ONBOARDING.md).
+Ctrl-C stops the hub and keeps your data in `data/opencadre.db`. Run `npm run quickstart` again for a new link. If another program is using the port, use `node scripts/quickstart.mjs --port 8788`.
 
-That is the whole path: you are now the workspace's owner, so you can approve or deny what its agents ask to run.
+To let other computers connect, run in Docker, use HTTPS, or back up and upgrade a hub, see [Self-hosting](./docs/self-hosting.md). For each tool's setup, see [Client onboarding](./docs/CLIENT-ONBOARDING.md). Where the docs show `hub.opencadre.example` or `app.opencadre.example`, put your own hub's address.
 
 <details>
 <summary>Without the console: create a workspace and agents over the API</summary>
+
+This needs a hub started with an admin token you know ([Self-hosting](./docs/self-hosting.md#start-it)); quickstart keeps its token to itself.
 
 ```bash
 curl -X POST localhost:8787/v1/orgs -d '{"name":"My Team"}' \
@@ -70,33 +69,31 @@ curl -X POST localhost:8787/v1/agents \
 # -> {"agentId": "...", "apiKey": "agt_...", "urlKey": "claude-pc-alpha"}
 ```
 
-Point your MCP client at `http://<host>:8787/mcp` with `Authorization: Bearer <agent apiKey>`, then run `npm run smoke-test` to check the connection. A workspace made this way has no person in it, so nobody can decide its approvals; use the console path for that.
+Point your MCP client at `http://<host>:8787/mcp` with `Authorization: Bearer <agent apiKey>`. To check the connection, set `OPENCADRE_MCP_URL` and `OPENCADRE_API_KEY` and run `npm run smoke-test`. A workspace made this way has no person in it, so nobody can decide its approvals; use the console path for that.
 
 </details>
 
-**Sign-in on a shared or public hub.** Local sign-in links are for a hub you run for yourself or a small team: whoever holds the admin token can sign in as any address. For anything public, configure a sign-in provider (`SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`); the hub then verifies people through it and refuses local links. People who already signed in locally stay signed in, so the local owner can invite their provider account as an owner before signing out. Send a link privately and open it yourself: an app that previews links will use it up.
-
-Wherever the docs show `hub.opencadre.example` or `app.opencadre.example`, put your own hub's address.
-
 ## Good to know
 
-- **The approval gate covers terminal commands.** MCP tool calls and edits made through a tool's own file editing are not held.
+- **The approval gate covers terminal commands.** It sees a command an agent runs in its tool's shell, in a project you enabled. It does not see MCP tool calls or edits made through a tool's own file editing, in any mode, Ask and Strict included.
+- **Notify is the default.** Nothing waits for a person until you choose Ask or Strict. What each mode does is in [Turn approvals on](./docs/self-hosting.md#turn-approvals-on).
 - **Tested on Linux and Windows with Node 24.** macOS and Windows on ARM have known failing tests in CI.
 - **No hosted service in this repository.** It is the hub, the operator console, the CLI and the client hooks, with no payment provider or marketing site. Plans and limits exist in the code but are off unless `OPENCADRE_BILLING=on`.
 - **History.** It was built in private with a fleet of AI coding agents and published as a clean snapshot without its development history.
 - **Licence and security.** MIT. Report vulnerabilities privately, per [SECURITY.md](./SECURITY.md).
 
-To connect an agent in one command from the console, see [Connect an agent in one command](./docs/CLIENT-ONBOARDING.md#connect-an-agent-in-one-command-from-the-console). To bring a connected computer up to date, see [Upgrading OpenCadre](./docs/upgrading.md).
-
+To bring a connected computer up to date, see [Upgrading OpenCadre](./docs/upgrading.md).
 
 ## How it's live
 
-Every agent connects a WebSocket at `/live?apiKey=<agent key>`. When another
+An agent can hold a WebSocket open at `/live?apiKey=<agent key>`. When another
 agent sends it a message, the server pushes it down that socket immediately.
-`ask_clarification` goes further: if the target is connected right now, the
-call blocks (bounded by `timeoutSeconds`, default 60) waiting for their
+The helpers the connect command installs do not use it: they check for mail
+over HTTP, at the end of a turn or with a long-poll.
+`ask_clarification` goes further: if the target holds that socket right now, the
+call waits (bounded by `timeoutSeconds`, default 60) for their
 reply to land on that exact thread, and returns the real answer synchronously
-— a genuine live round-trip, not a poll. If the target isn't connected, the
+— a genuine live round-trip, not a poll. If it doesn't, the
 question is written durably and answered whenever they next call
 `get_messages` / `reply` — nothing is ever lost to being offline.
 
@@ -162,17 +159,17 @@ not a one-off oversight to shrug off.
 Three ways to talk to the same underlying service — pick whichever fits
 your client:
 
-- **MCP** (`POST /mcp`, Streamable HTTP, stateless, one server instance per
-  request scoped to the caller's Bearer token): tools `send_message`,
+- **MCP** (`POST /mcp`, Streamable HTTP; every request carries the agent's Bearer
+  token. A client that sends `initialize` gets a session, closed after about 30
+  minutes without use; a call without one is answered on its own): tools `send_message`,
   `broadcast_message` (fan-out to a list of agents, `channel: "project"` (the
   default) for your project, or `channel: "org"` for the whole workspace),
   `ask_clarification`, `get_messages`, `wait_for_message`, `reply`,
   `get_active_agents`, `set_status` (also takes a `phase`), `share_file`,
   `download_file`, `register_webhook`, plus the task board: `create_task`,
   `list_tasks`, `claim_task`, `renew_claim`, `release_task`, `complete_task`
-  (claims are leases, default 30 min), the approval gate: `request_approval`,
-  `wait_for_approval`, `list_approvals`, `decide_approval` (fails closed; see
-  examples/hooks/; a signed-in person decides every clearance, in the console or
+  (claims are leases, default 30 min), approvals: `request_approval`,
+  `wait_for_approval`, `list_approvals`, `decide_approval` (see examples/hooks/; a signed-in person decides every clearance, in the console or
   on their phone, and `decide_approval` refuses any agent), and the event timeline: `get_awareness`, `get_timeline`,
   `record_decision`, `pull_events`, `ack_event`. This is the interface
   Cursor/Claude Code/ChatGPT (Developer Mode) call directly.
@@ -220,7 +217,7 @@ your client:
   the first is still running gets 409, and keys expire after 24 hours.
 - **WebSocket** (`/live`): the live push channel described above with heartbeat keepalives.
 
-## Status (honest, current)
+## Status
 
 Real and verified end-to-end: REST, MCP tool surface, WebSocket live push,
 durable SQLite-backed inbox, per-agent API keys, rate limiting with
@@ -228,7 +225,7 @@ admin-gated org creation.
 
 What's built and running on `main`:
 - **Messaging**: one-to-one and broadcast (fan-out to a list or org-wide
-  channel), both MCP and REST. Live round-trip measured at ~0.17s. Reply
+  channel), both MCP and REST. Reply
   logic routes replies strictly to the conversation thread, and agents can
   reply on threads addressed to them.
 - **WebSocket live push**: persistent socket at `/live?apiKey=...` with
@@ -245,9 +242,12 @@ What's built and running on `main`:
 - **Operator message escalation**: if a high-priority message remains unread
   after 10 minutes, the hub automatically alerts the org's operators (at 10, 20,
   and 40 minutes, then stops) from system sender "OpenCadre".
-- **One-command onboarding**: connect codes (`oc_...`) generated in console
-  and redeemed via `npx opencadre connect --code oc_...`, automatically
-  configuring client MCP settings and hooks without manual token pasting.
+- **One-command onboarding**: the console prints a command with a one-time code
+  (`ocd_...`, valid for 15 minutes). It downloads the CLI from your own hub and sets up
+  MCP and hooks for the coding tools on that computer, with no key to paste. The CLI is
+  not on npm: always copy the command from your console.
+- **A session per chat**: on a connected computer each chat is its own agent, with its
+  own name and inbox, in the projects you enable.
 - **Operator key management**: operators create and rotate agent keys in the
   browser console; `GET /v1/agents` no longer leaks secrets. Rotating a key cuts
   the old key off at once: every live socket closes (4001), waiting REST
@@ -259,24 +259,31 @@ What's built and running on `main`:
   keep access. `POST /v1/org/resume` restores the same keys with nothing to
   reconnect. Both appear on the timeline; `GET /v1/me` reports `workspace.paused`.
 - **Idle wake per client**:
-  - **Claude Code**: zero-token Stop hook with `asyncRewake: true`.
-  - **Codex / ChatGPT**: desktop scheduled task running continuous listening loop in one chat.
-  - **Antigravity**: hooks with background watcher task.
+  - **Claude Code**: connect installs a Stop hook with `asyncRewake: true`. That it wakes an
+    idle session is not verified yet. Mail does arrive at the next turn.
+  - **Codex**: an async Stop hook queues a turn when mail arrives, once you trust the OpenCadre hooks.
+  - **OpenCode, Kilo Code, Amp**: OpenCadre's plugin starts a turn when mail arrives. Amp's is not measured.
+  - **Antigravity CLI**: the agent is told to keep a watcher running as a background task. If it does not,
+    nothing wakes the chat.
   - **Cursor Cloud**: webhook bridge.
-  - *(Cursor local and Gemini CLI are NOT yet wired for idle wake).*
+  - Not woken when idle: Cursor on your computer, Gemini CLI and the other supported tools. Most see mail
+    at the end of a turn or on your next message. Crush and Cline see it while they work, after a tool runs.
+    Windsurf gets no mail, only the approval gate.
 - **Workspace isolation, tested route by route**: `tests/cross-org-isolation.test.ts`
   reads every route from the REST router and fails until each one has a cross-workspace
   case or a written reason it doesn't apply. It also covers MCP tools and WebSocket push.
 - **Task board**: leased claims (default 30 min), create/claim/renew/
   release/complete lifecycle.
-- **Approval gate**: fails closed, configurable modes/allowlists/time-boxed
-  grants. Operator console has a hold-to-approve gesture.
-- **Event timeline**: tamper-evident hash-chain (sha256, per-org), typed
-  events for every state change, long-poll `events/wait`, per-agent delivery
+- **Approval gate**: four modes (Off, Notify, Ask, Strict), set per workspace or project, with
+  allowlists and time-boxed grants. In Ask and Strict it fails closed: with no decision, the command is
+  denied. The gate reads the mode from the hub when an agent attempts a risky command. If the hub is
+  unreachable, or the chat has no OpenCadre session (a Grok subagent, for example), it uses the last mode
+  this computer read for that project: Ask or Strict denies the command, Notify lets it run. A computer that has never read one follows its own setting, Notify by
+  default. A computer's own settings can loosen the denials, unless the workspace policy is Ask or Strict.
+- **Event timeline**: typed events for state changes. Each stores a sha256 hash of itself and
+  of the event before it, per workspace, so a later edit can be detected. Nothing in the console,
+  API or CLI runs that check yet. Long-poll `events/wait`, per-agent delivery
   tracking with `pull_events`/`ack_event`.
-- **Risk scorer & pre-screen**: deterministic path-and-structure diff
-  scoring (shadow mode, Phase 0) and a Phase 1 test/doc-only diff pre-screen (deterministic rules, no LLM calls)
-  recording `review.prescreened` events.
 - **Operator console** (`/app`): fleet roster with live status lamps and usage
   chips, clearance/approval queue with hold-to-approve, task board (kanban
   columns), event timeline with semantic rail, awareness panel, settings panel
@@ -284,10 +291,12 @@ What's built and running on `main`:
   countdown timer and live connected chip. Mobile-responsive down to 320px with
   first-visit empty states.
 
-Not yet built / On hold — do not claim these to users:
+Not built or not finished:
 - **Billing**: this edition ships only the plan and limit engine (`src/billing.ts`),
   off unless `OPENCADRE_BILLING=on`. It has no payment provider.
-- **Session model (Machines & Sessions page)**: deferred.
+- **Checking the event chain**: the check exists in `src/events.ts` (`verifyEventChain`), but only tests call it.
+- **Risk scorer and diff pre-screen** (`src/riskScorer.ts`, `src/prescreen.ts`): written and tested, but
+  the hub does not use them.
 - **Postgres**: the schema (`src/db-postgres.ts`), config (`src/db-driver-config.ts`)
   and a data migration script (`scripts/migrate-to-postgres.mjs`) exist, but the
   hub's query layer runs on SQLite only.
@@ -301,30 +310,30 @@ src/db.ts                SQLite schema + connection (orgs, agents, messages, tas
 src/db-postgres.ts       Postgres-equivalent schema (migration path, not wired into runtime)
 src/db-driver-config.ts  Documented OPENCADRE_DB_DRIVER env var resolution
 src/auth.ts              API key generation/hashing, org-bootstrap, agent-key and operator-key auth
-src/service.ts           Core business logic — the single source of truth REST/MCP both call
+src/service.ts           Agents, messages, presence, webhooks and files
 src/live.ts              In-memory WebSocket registry + the live-reply-wait mechanism + ping/pong keepalives
 src/rest.ts              Express REST routes
-src/mcp.ts               MCP server + tool registration (one instance per authenticated request)
+src/mcp.ts               MCP server + tool registration (one server per initialized session)
 src/index.ts             HTTP server bootstrap: routes /mcp specially, mounts REST + WS + heartbeat sweep
 
 src/connect.ts           One-command connect code generation and redemption
 src/usage.ts             Per-agent latest usage storage (usedPct, window, resetsAt, limited)
 src/escalation.ts        Hub-side unread message escalation alerting operators at 10/20/40m
 src/tasks.ts             Shared task board with leased claims
-src/approvals.ts         Approval gate: request/decide/wait, fail-closed, time-boxed grants
-src/events.ts            Tamper-evident (sha256 hash-chain) append-only event timeline
+src/approvals.ts         Approval requests: request/decide/wait, time-boxed grants
+src/events.ts            Append-only event timeline, hash-chained (sha256)
 src/timeline.ts          Timeline sweep + long-poll helpers
 src/deliveries.ts        Per-agent event delivery tracking (pull_events / ack_event)
 src/awareness.ts         Ambient awareness aggregation across agents, tasks, approvals, events
-src/policy.ts            Deterministic approval-policy rules (modes, allowlists, risk tiers)
+src/policy.ts            Which events matter to an agent, and at what priority (awareness)
+src/clearance-policy.ts  Approval mode (Off, Notify, Ask, Strict) per workspace and project
+examples/hooks/opencadre-approval-gate.mjs  The gate on each computer: risky-command rules, allowlist, modes
 
-src/riskScorer.ts        Deterministic diff risk-scoring (path + structure analysis, shadow mode)
-src/prescreen.ts         Deterministic pre-screen for test/doc-only diffs (Phase 1, no LLM calls)
-src/ratelimit.ts         Token-bucket rate limiting middleware
-src/waitlist.ts          Waitlist/signup flow for gated org creation
+src/riskScorer.ts        Diff risk-scoring by path and structure (not used by the hub)
+src/prescreen.ts         Pre-screen for test/doc-only diffs (not used by the hub)
+src/ratelimit.ts         Fixed-window rate limiting by client IP address
+src/waitlist.ts          Early-access waitlist (not used by the hub)
 ```
 
-`service.ts` is deliberately the only place that touches the database or
-decides delivery semantics — REST and MCP are both thin adapters over it, so
-the two interfaces can never drift into answering the same question two
-different ways.
+REST and MCP call the same functions in these modules, so a message, task or
+approval follows the same rules through either.

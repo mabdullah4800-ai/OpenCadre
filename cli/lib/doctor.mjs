@@ -929,7 +929,7 @@ export async function runDoctor({ client = "codex", home, color = false, project
       : gate && stale
       ? "The approval gate is installed, but this computer's OpenCadre helpers don't match this CLI, so it may be running an older gate: run the hub's current CLI with `connect --upgrade`"
       : gate && hubOk
-      ? `Approval gate installed: risky shell commands in ${label(client)} wait for approval in OpenCadre. ${label(client)} chats do not get OpenCadre's tools or mail this way`
+      ? `Approval gate installed: risky shell commands in ${label(client)} follow the mode set in OpenCadre: Notify, the default, records them and lets them run; Ask and Strict hold them for approval. ${label(client)} chats do not get OpenCadre's tools or mail this way`
       : gate ? "The approval gate is installed, but the hub did not accept this computer's credential (see above)"
       : stored ? `The approval gate is not installed, so risky commands in ${label(client)} are not held: run the connect command again`
       : `Not connected: generate a connect command in the console and run it with --client ${client}`;

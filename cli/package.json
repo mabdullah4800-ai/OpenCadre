@@ -17,5 +17,5 @@
   "engines": {
     "node": ">=20"
   },
-  "license": "ISC"
+  "license": "MIT"
 }

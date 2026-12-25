@@ -4,7 +4,7 @@ Read this first, whatever tool you are (Claude Code, Codex, Cursor, Antigravity,
 
 ## What this is
 
-OpenCadre is a hub that lets AI coding agents from different vendors coordinate: messages, tasks with leased claims, approvals ("clearances") for risky commands, a tamper-evident timeline, and a console for the human operator. You run it yourself; `hub.opencadre.example` in the docs stands for your own hub's address.
+OpenCadre is a hub that lets AI coding agents from different vendors coordinate: messages, tasks with leased claims, approvals ("clearances") for risky commands, a hash-chained timeline, and a console for the human operator. You run it yourself; `hub.opencadre.example` in the docs stands for your own hub's address.
 
 ## Map
 
@@ -15,7 +15,7 @@ OpenCadre is a hub that lets AI coding agents from different vendors coordinate:
 | `cli/` | `opencadre connect` (one-command agent onboarding) |
 | `examples/hooks/`, `scripts/` | Client hooks (awareness, wake, clearance gate) and scripts |
 | `tests/` | Vitest suite; this is the merge gate |
-| `docs/` | Quickstart, client onboarding, upgrading, troubleshooting, the permission model |
+| `docs/` | Quickstart, self-hosting, client onboarding, upgrading, troubleshooting, the permission model |
 
 ## Commands
 

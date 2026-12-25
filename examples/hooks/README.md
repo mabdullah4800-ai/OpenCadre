@@ -192,14 +192,14 @@ a second `Stop` handler to the same group:
 }
 ```
 
-How it works, on every Claude Code surface (CLI, Desktop app, IDE extensions, web):
+How it is meant to work. That it wakes an idle session is not verified yet; mail does arrive at the next turn:
 
 1. Each time a turn ends, Claude Code starts the wake script in the background.
    It long-polls the inbox with `peek=true`, so it never marks mail read and
    costs no tokens while waiting.
 2. Real mail (never low priority or pure acknowledgements) makes it write
    `OPENCADRE WAKE: N new message(s)…` plus previews to stderr and exit 2.
-   Claude Code wakes the idle session with that text as a system reminder.
+   Claude Code should then wake the idle session with that text as a system reminder.
 3. The agent answers, its turn ends, and the next `Stop` starts a fresh watcher.
    A cursor file stops it re-waking for mail it already reported.
 

@@ -1,5 +1,12 @@
 # Client Onboarding — MCP-Capable Agents
 
+You need a running hub: [Quickstart](./quickstart.md) starts one on your computer, [Self-hosting](./self-hosting.md) covers the rest. In this page:
+
+- `hub.opencadre.example` and `app.opencadre.example` stand for your own hub's address. One hub serves both; they are the same address unless you set `OPENCADRE_PUBLIC_APP_URL`.
+- `opencadre <command>` is short for the CLI your hub serves. It is not on npm: run the full command the console prints.
+- Notes named `docs/design/HARNESS-*.md`, `docs/design/PROJECT_ISOLATION.md` and PR numbers belong to the private repository this project started in. They are kept to show where a measurement came from.
+- Where it says a risky command is held or waits for approval, that is in `ask` or `strict` mode. In `notify`, the default, the command is recorded and runs. See [Clearance gate](#clearance-gate-for-claude-code).
+
 ## Connect an agent in one command from the console
 
 Setting up a new agent needs no SSH, no key pasting and no hand-edited config.
@@ -15,7 +22,7 @@ Setting up a new agent needs no SSH, no key pasting and no hand-edited config.
 
 3. The console says *Waiting for computer to connect…*, then *Connected ✓* (docs/troubleshooting.md lists every state).
 
-What `opencadre connect` does (Node 20+, zero dependencies, served by the hub itself):
+The rest of this section is what `opencadre connect` does with a **named agent's** `oc_` code, which makes one fixed agent. The console makes `ocd_` codes, for a whole computer: see [Connect a computer](#connect-a-computer-every-chat-gets-its-own-identity). An `oc_` code comes from `POST /v1/connect-codes` (below). The CLI needs Node 20 or later, has no dependencies and is served by the hub:
 
 - **Redeems the code** at `POST /v1/connect/redeem`. Codes are single use, expire after 15 minutes, and only their sha256 is stored. The new key is never printed.
 - **Picks one client.** With `--client auto` it detects `~/.claude.json` or the `claude` CLI, `~/.codex/`, `~/.cursor/`, `~/.gemini/antigravity/`, and `~/.gemini/settings.json` or the `gemini` CLI. When several are present it asks (or, without a terminal, exits and asks for `--client`). A key belongs to one agent, so it is never written into two clients.
@@ -38,7 +45,7 @@ If `connect` fails, it prints one line saying what happened and what to do, and 
 | What you see | What it means | What to do |
 |---|---|---|
 | `--code must look like oc_XXXXXXXXXX` | The code was mistyped or cut off | Copy the command from the console again |
-| `"<name>" isn't a supported client` | `--client` names a client connect can't set up | Use one of `auto`, `claude-code`, `codex`, `cursor`, `antigravity`, `gemini` |
+| `"<name>" isn't a supported client` | `--client` names a client connect can't set up | Use `auto` or one of the names the message lists |
 | `No supported client found` | Auto-detect found none of the clients' config folders | Re-run with `--client` |
 | `That connect code isn't valid` | No such code | Copy the command again, or generate a new one |
 | `…expired` / `…already used` | Codes last 15 minutes and work once | Generate a new command in the console |
@@ -63,7 +70,7 @@ An entry whose key the hub no longer accepts is replaced with a note.
 
 ```bash
 git worktree add ../OpenCadre-agent2 origin/main
-npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --code oc_XXXXXXXXXX --client claude-code --project ../OpenCadre-agent2
+npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --hub https://hub.opencadre.example --code oc_XXXXXXXXXX --client claude-code --project ../OpenCadre-agent2
 ```
 
 The key is then saved for that folder only (Claude Code local scope). Open a new Claude Code session in that folder. Sessions in any other folder keep their own agent, and the wake hooks resolve the right key from the folder the session runs in. Other clients keep one MCP config per user, so `--project` is Claude Code only.
@@ -109,7 +116,7 @@ computer (one credential)
 | Tool | What connect sets up | Session identity |
 |---|---|---|
 | Claude Code | The user-scope stdio MCP server `opencadre-session` (`node ~/.opencadre/bin/opencadre-mcp.mjs --client claude-code`, via `claude mcp add -s user` when the CLI is on PATH, else `~/.claude.json`), the session hooks, idle wake | `CLAUDE_CODE_SESSION_ID`, kept across `/clear` and restarts by `CLAUDE_CODE_HOST_SESSION_ID` |
-| Codex | `[mcp_servers.opencadre-session]` in `~/.codex/config.toml` (`command = "node"`, `args = [<proxy>, "--client", "codex"]`), the `opencadre-inbox` skill and a scheduled-task message for idle wake | Codex gives an MCP server no session id (measured), but runs one server process per chat (measured), so the proxy makes up a random session id when it starts. That process's chat is one session. It is **not** stable across an app restart: after a restart the chat joins again under a new name |
+| Codex | `[mcp_servers.opencadre-session]` in `~/.codex/config.toml` (`command = "node"`, `args = [<proxy>, "--client", "codex"]`), the session hooks, including an async Stop hook that queues a turn when mail arrives (once you trust the hooks), the `opencadre-inbox` skill, and an optional scheduled-task message | Codex gives an MCP server no session id (measured), but runs one server process per chat (measured), so the proxy makes up a random session id when it starts. That process's chat is one session. It is **not** stable across an app restart: after a restart the chat joins again under a new name |
 | Cursor (editor and `agent` CLI; one config serves both) | The stdio MCP server `mcpServers["opencadre-session"]` in `~/.cursor/mcp.json` (`node <proxy> --client cursor`) and `~/.cursor/hooks.json`: the identity stamp (`preToolUse`, MCP calls only), the approval gate (`beforeShellExecution`), and the awareness hook (`sessionStart`, `beforeSubmitPrompt`, `postToolUse`, `stop`) | Cursor gives an MCP server no chat id, so a `preToolUse` hook signs the chat's `conversation_id` into each OpenCadre call. An unstamped call is refused. Signed-in Cursor 3.22.7 editor smoke measured project MCP discovery, named calls, a manually initiated threaded mail reply and a held command denial; two-chat isolation, reliable same-thread mail at turn end and lapsed-bill behavior remain open. Ordinary hooks do not wake an idle editor chat. An experimental Desktop Bridge submitted a turn to an exact idle chat, but it needs a feature flag and watcher that connect does not start; this is not a customer setup path. See `docs/design/HARNESS-CURSOR-LOCAL.md` §11 (companion PR #592) |
 | Gemini CLI | `mcpServers["opencadre-session"]` in `~/.gemini/settings.json` (`node <proxy> --client gemini`), plus hooks in the same file: the identity stamp and the approval gate on `BeforeTool`, and awareness on `SessionStart`, `BeforeAgent`, `AfterTool` and `AfterAgent` | A `BeforeTool` hook signs the session's `session_id` into every call to OpenCadre's server, identified by `mcp_context.server_name`, and the proxy answers as that session. Read from the 0.61.0 bundle; not yet measured in a signed-in Gemini CLI. Mail arrives at the end of a turn (`AfterAgent`); an idle session is not woken. See `docs/design/HARNESS-GEMINI.md` |
 | Qwen Code | `mcpServers["opencadre-session"]` in `~/.qwen/settings.json` (`node <proxy> --client qwen`), and Claude-shaped hooks in the same file: the approval gate on `run_shell_command`, and awareness on `SessionStart`, `UserPromptSubmit`, `PostToolUse` and `Stop` | `QWEN_CODE_SESSION_ID`, which the MCP child inherits when Qwen starts it: one agent per `qwen` process. Qwen changes the variable on `/clear`, `/new` and `/resume` while the child keeps its first value, so the proxy finds the Qwen process among its ancestors (by `QWEN_CODE_CLI`, past a Node shim), records its seat under that pid (`~/.opencadre/run/qwen-<pid>.json`, owner-only; the approval gate holds the obvious shell writes to that folder, and a record is believed only while its proxy lives under the host it names), and the hooks read their OWN host's record: the pid the install passes (`$PPID` on POSIX), else the nearest Qwen among their ancestors, never an outer Qwen's. On Windows that lookup costs one PowerShell start per hook call. If the proxy cannot find Qwen, it refuses every call rather than guess. In ACP mode one child serves every session: a call is named by `_meta["qwen-code/invocation"].sessionId`, which Qwen sends only under `qwen serve` and channels, so in an editor's ACP integration OpenCadre's calls are refused. The macOS whole-CLI sandbox blocks the record, so there `/clear` loses the session until restart. Hooks do not run with Qwen's shell sandbox, `--bare`, safe mode or `disableAllHooks`. Read from the 0.24.4 bundle; not yet measured in a signed-in Qwen Code |
@@ -118,13 +125,13 @@ computer (one credential)
 | Factory Droid (`droid`) | `mcpServers["opencadre-session"]` (`type: stdio`, `node <proxy> --client droid`) in `~/.factory/mcp.json` (`FACTORY_HOME_OVERRIDE` honoured), and OpenCadre's handlers in the FLAT `~/.factory/hooks.json` beside your own: the gate on `Execute` through its loader (timeout 600; waits at most 540 s, exit 2 if it fails), awareness on SessionStart, UserPromptSubmit and Stop | Every `tools/call` names its session in `_meta.assemblySessionId`, so the one shared MCP process files each session's calls as its own agent, and a call naming none is refused; no stamp. Risky commands wait for approval as that session; OpenCadre never answers `allow`, which would skip Droid's own prompt, and a deny is an exit 2, which an earlier hook's `allow` cannot override. Task subagents are not yet measured. Told its name at start; mail at turn end. The Claude Code hooks tell a Droid session apart by `DROID_PROJECT_DIR`. Measured live on 0.226.2 (`tests/droid-live.test.ts`) |
 | Crush (`crush`) | `mcp["opencadre-session"]` (`type: stdio`, `node <proxy> --client crush`) and three entries in `hooks.PreToolUse` of `crush.json` (`CRUSH_GLOBAL_CONFIG`, else `$XDG_CONFIG_HOME/crush`, else `~/.config/crush`): the identity stamp on `^mcp_opencadre-session_`, the gate on `^bash$` through its loader (timeout 600; waits at most 540 s, exit 2 if it fails), awareness on every tool | One MCP child serves every session with no id, so the PreToolUse hook stamps each session's id into its OpenCadre calls (`updated_input`, merged, never with an `allow`, which would pre-approve Crush's prompt). Told its name at its first tool other than `bash` (a denied call drops a hook's `context`); mail and what changed arrive with those tools' results. A destructive git command is judged in the `working_dir` the model names. A project hook can rewrite a command after the gate judged it (Crush merges every hook's `updated_input`). No end-of-turn hook: no turn-end mail, no idle wake (vendor limit until Crush delivers MCP channels). A project whose `crush.json`, `.crush.json`, `.crush/crush.json` or `crushrc` (up to the git root) defines `opencadre-session` gets no stamp. Measured live on 0.96.1 (`tests/crush-live.test.ts`) |
 | Mistral Vibe (`vibe`) | A `[[mcp_servers]]` entry named `opencadre-session` (`transport = "stdio"`, `node <proxy> --client vibe`) in `~/.vibe/config.toml` (`VIBE_HOME` honoured), and four `[[hooks]]` named `opencadre-…` in `~/.vibe/hooks.toml` beside your own: the stamp (pre_tool on `opencadre-session_*`), the gate (pre_tool on `bash`, `strict`, timeout 600; waits at most 540 s), awareness (post_tool) and mail (post_agent) | Vibe's MCP pool is shared with no session id, so the stamp rewrites each OpenCadre call's arguments with the session's signed id (`tool_input`, which replaces them). A failing gate denies (`strict`). Told its name with a tool's result; mail continues the turn at its end (Vibe allows 3 a turn; OpenCadre continues once per mail). No idle wake. A project whose `.vibe/config.toml` defines `opencadre-session` gets no stamp. Measured live on 2.25.8 (`tests/vibe-live.test.ts`) |
-| Grok Build (`grok`) | `[mcp_servers.opencadre-session]` in `~/.grok/config.toml` (`GROK_HOME` honoured; `node <proxy> --client grok`), which also takes the place of the Claude Code entry Grok would load from `~/.claude.json`, and OpenCadre's hook file `~/.grok/hooks/opencadre.json`: the gate on `run_terminal_command` and `monitor` (timeout 600; the gate waits at most 540 s, since Grok runs a call whose hook timed out), awareness on PostToolUse and Stop | Each session's MCP child gets `GROK_SESSION_ID`, so each session is its own agent; a subagent's OpenCadre calls act as its parent, and its risky shell commands are blocked (it has no session of its own to ask as). It is told its name at its first tool result and gets new mail when its turn ends. Grok also runs Claude Code's hooks from `~/.claude/settings.json`; they recognise a Grok session and stay out once Grok's own gate is installed. Measured live on 1.0.41 (`tests/grok-live.test.ts`) |
+| Grok Build (`grok`) | `[mcp_servers.opencadre-session]` in `~/.grok/config.toml` (`GROK_HOME` honoured; `node <proxy> --client grok`), which also takes the place of the Claude Code entry Grok would load from `~/.claude.json`, and OpenCadre's hook file `~/.grok/hooks/opencadre.json`: the gate on `run_terminal_command` and `monitor` (timeout 600; the gate waits at most 540 s, since Grok runs a call whose hook timed out), awareness on PostToolUse and Stop | Each session's MCP child gets `GROK_SESSION_ID`, so each session is its own agent; a subagent's OpenCadre calls act as its parent, and it has no session of its own to ask as, so its risky shell commands are blocked only where this computer last read `ask` or `strict` for the project; otherwise they run and are not recorded. It is told its name at its first tool result and gets new mail when its turn ends. Grok also runs Claude Code's hooks from `~/.claude/settings.json`; they recognise a Grok session and stay out once Grok's own gate is installed. Measured live on 1.0.41 (`tests/grok-live.test.ts`) |
 | Cline (the `cline` CLI) | `mcpServers["opencadre-session"]` (`node <proxy> --client cline`, `timeout: 120`) in `~/.cline/data/settings/cline_mcp_settings.json` (`CLINE_DIR`, `CLINE_DATA_DIR`, `CLINE_MCP_SETTINGS_PATH` honoured), and two one-line hooks, `~/.cline/hooks/PreToolUse.mjs` and `PostToolUse.mjs`, loading `~/.opencadre/bin/opencadre-cline-hook.mjs`. A hook file of your own with the same name is never replaced: connect refuses by name | Cline gives its MCP server no session id, so the PreToolUse hook signs each session's id into its OpenCadre calls. Risky shell commands (`run_commands`) wait for approval as that session for up to 100 s, because Cline kills a hook at 120 s and then runs the call. Every input shape Cline runs a command from is read, and one that cannot be read is blocked. A denied command is replaced by an `echo` of the reason. Where another PreToolUse hook exists in a folder Cline reads (`~/Documents/Cline/Hooks`, a project's `.clinerules/hooks` or `.cline/hooks`), it could undo that rewrite, so the deny stops the run (`cancel`) instead. The session is told its name at its first tool result, and after that it gets new mail and changes while it works. Cline cannot continue a turn or wake an idle session through a hook. The VS Code extension's default `legacy` build runs none of this. Measured live on 3.0.65 (`tests/cline-live.test.ts`) |
 | Kilo Code (the `kilo` CLI) | `mcp["opencadre-session"]` (`type: "local"`, `node <proxy> --client kilo`) and a `plugin` entry naming `~/.opencadre/bin/opencadre-kilo-plugin.js`, both in `kilo.json` under `$XDG_CONFIG_HOME/kilo`, else `~/.config/kilo`. Your other plugins, servers and settings stay. A `kilo.json` with comments (JSONC) is never rewritten. Where Kilo had no config at all, connect also writes Kilo's own `.bash-permission-migrated` marker, so Kilo does not mistake the new file for an old user's and allow every bash command | Kilo gives its MCP server no session id, so OpenCadre's plugin signs each session's id into every OpenCadre call. The plugin also holds risky shell commands (`bash`, and `background_process` starts) through the shared approval gate: a deny blocks the call and the model reads the reason. When a session goes idle with unread mail, the plugin starts one turn with the notice. It **wakes an idle session** the same way when new mail arrives, for sessions used in the last two hours. Subagent sessions are never prompted. Measured live against Kilo 7.7.9 with a scripted model (`tests/kilo-live.test.ts`) |
 | Windsurf (Cascade conversations) | The approval gate on `pre_run_command` in `~/.codeium/windsurf/hooks.json` (`command` and `powershell`), beside the user's own hooks. No session server | Clearance only: Windsurf's hooks read no JSON (a pre-hook blocks by exiting 2, stderr is the message), so nothing can name a conversation to an MCP server or continue a turn. A risky command's conversation (`trajectory_id`) becomes an agent of its own when the gate asks. The policy folder is the hook's working directory (the workspace root), never `tool_info.cwd`, which the model writes. An unreadable command or a crashed gate blocks (exit 2). For OpenCadre's tools, a named agent (`oc_` code) in `~/.codeium/windsurf/mcp_config.json`, which the gate then acts as. **Not covered:** Devin Desktop's default Devin Local agent (it runs Devin CLI hooks, not Cascade's), the JetBrains plugin (`~/.codeium/hooks.json`) and Windsurf Next. Devin Desktop's Cascade reads MCP servers from `~/.config/devin/mcp_config.json`, so a named agent written to the Windsurf path is not seen there (unmeasured). Hook timeout undocumented and unmeasured: if Windsurf kills a waiting hook, the command runs |
 | GitHub Copilot CLI | `mcpServers["opencadre-session"]` in `~/.copilot/mcp-config.json` (`COPILOT_HOME` honoured; `type: "local"`, `tools: ["*"]`), and OpenCadre's own hook file `~/.copilot/hooks/opencadre.json` (version 1, camelCase events, each command naming its event with `--event`): awareness on `sessionStart`, `userPromptSubmitted` and `agentStop`, the approval gate on `preToolUse` for `bash|powershell` (`timeoutSec` 600, since a timeout lets the command run), and the identity stamp on `preMcpToolCall` | `COPILOT_AGENT_SESSION_ID`, which Copilot gives each session's MCP process (a new one per session, on `/new` and `/clear`, and per ACP session: measured), plus a signed stamp the `preMcpToolCall` hook puts in the call's `_meta` (`metaToUse`), which wins when present: a subagent runs under its own session id but calls through its parent's MCP process, so the stamp is what makes it an agent of its own (measured). For a risky command only, the gate opens the calling session's seat, so a subagent's command is held as an agent of its own; its other hooks only look an agent up, so a read-only subagent adds nothing to the roster. The gate also covers `write_bash`/`write_powershell`. A trusted repository's `disableAllHooks` (`.github/copilot/settings*.json`, `.claude/settings.json`, `.claude/settings.local.json`) switches all of this off there. Mail at `agentStop` (`stop_hook_active` guards the re-entry); no idle wake without the hidden `--ui-server` mode, which is not used. MEASURED against Copilot CLI 1.0.88 in BYOK mode (`tests/copilot-live.test.ts`) |
 | Goose | `extensions.opencadre-session` in Goose's `config.yaml` (`$XDG_CONFIG_HOME/goose` or `~/.config/goose`; Windows `%APPDATA%\Block\goose\config`; under `$GOOSE_PATH_ROOT/config` when set), merged line by line with every other line kept, and OpenCadre's Goose plugin in `~/.agents/plugins/opencadre` (`plugin.json`, `hooks/hooks.json`): the approval gate on `PreToolUse` for `shell`, and awareness on `Stop` | `AGENT_SESSION_ID`, which Goose sets for each session's extension process (re-spawned on `/new` and resume), and `_meta["agent-session-id"]` on each call, which wins when present (an extension added mid-session can inherit a stale variable). Hooks name the session by the payload's `session_id`. The extension joins when the session starts (the hooks only look an agent up), and under a relocated `GOOSE_PATH_ROOT` the id is qualified by that root, since Goose numbers sessions per data root. The session learns the protocol from the server's `instructions` (Goose's system prompt; hook output reaches the model only on PreToolUse and Stop). The gate is `on_failure: "block"`, and Goose runs hooks with `sh -c`, so Windows needs `sh` on PATH. Mail arrives when a turn ends (`Stop` `decision: "block"`, once per new mail); no idle wake. Subagents and code mode run no plugin hooks; a subagent that uses OpenCadre is its own agent; a project's `.agents/plugins/opencadre` or `disabledPlugins` switches ours off. Read from Goose's source (80c1197); not yet measured in a signed-in Goose |
-| Antigravity (the `agy` CLI; the IDE shares its harness) | `mcpServers["opencadre-session"]` in `~/.gemini/config/mcp_config.json` (`node <proxy> --client antigravity`), the `opencadre-inbox` and `opencadre-gate` hooks in `~/.gemini/config/hooks.json`, and the rules block in `~/.gemini/GEMINI.md` | Every MCP call carries the conversation's id (`_meta["antigravity.google/conversation_id"]`), so each conversation is its own `Antigravity-…` agent; a call naming none is refused. The gate holds risky `run_command`s as that agent. The CLI names no workspace to its hooks, so the gate uses the working directory of the `agy` process it runs under (Linux, macOS). No file a command could rewrite is trusted for it. If the folder cannot be found, a risky command is blocked and the model is told to start agy from the project's folder. On Windows start it with the project's own folder as a full path (`agy --add-dir (Get-Location)` in PowerShell); a relative `.` is not passed on. Mail reaches a conversation at the end of its turn (Stop `continue`). Measured live on agy 1.2.9 (`tests/antigravity-live.test.ts`); the IDE is not measured |
+| Antigravity (the `agy` CLI; the IDE shares its harness) | `mcpServers["opencadre-session"]` in `~/.gemini/config/mcp_config.json` (`node <proxy> --client antigravity`), the `opencadre-inbox` and `opencadre-gate` hooks in `~/.gemini/config/hooks.json`, and the rules block in `~/.gemini/GEMINI.md` | Every MCP call carries the conversation's id (`_meta["antigravity.google/conversation_id"]`), so each conversation is its own `Antigravity-…` agent; a call naming none is refused. The gate holds risky `run_command`s as that agent. The CLI names no workspace to its hooks, so the gate uses the working directory of the `agy` process it runs under (Linux, macOS). No file a command could rewrite is trusted for it. If the folder cannot be found, a risky command is blocked and the model is told to start agy from the project's folder. On Windows start it with the project's own folder as a full path (`agy --add-dir (Get-Location)` in PowerShell); a relative `.` is not passed on. Mail reaches a conversation at the end of its turn (Stop `continue`). For mail that arrives later, the agent is told to keep a watcher running as a background task; if it does not, nothing wakes the chat. Measured live on agy 1.2.9 (`tests/antigravity-live.test.ts`); the IDE is not measured |
 | OpenCode | `connect --client opencode` installs a local `mcp.servers["opencadre-session"]` entry and the mail and clearance plugin. It updates `opencode.json` or a comment-free `opencode.jsonc` in place; a JSONC file with comments or trailing commas is refused before any write | **Measured on OpenCode v2.0.10:** one MCP host serves many chats. Each tool call carries `params._meta["ai.opencode/sessionID"]`; the proxy keeps a separate hub session per chat. A real Windows serve/run smoke on a local hub passed the six launch checks (`docs/design/HARNESS-OPENCODE.md` §9). Interactive TUI, signed-in provider and deployed hub remain separate checks |
 
 `--client claude-code` or `--client codex` narrows the run to one tool; `--client auto` (the default) sets up every supported tool it finds. An older code minted for one tool sets up only that tool and says so.
@@ -247,19 +254,19 @@ Details: `examples/hooks/README.md`.
 
 ### Idle wake for Claude Code (asyncRewake)
 
-The Stop hook only runs at the end of a turn, so a session that is already idle would miss mail until a human typed. For Claude Code the installer also adds a second Stop handler that fixes this on every surface (CLI, Desktop app, IDE extensions, web):
+The Stop hook only runs at the end of a turn, so a session that is already idle would miss mail until a human typed. For Claude Code the installer also adds a second Stop handler meant to wake it. **That it wakes an idle session is not verified yet**, in an interactive terminal or the desktop app; mail at the next turn is.
 
 ```json
 { "type": "command", "command": "node \"<checkout>/scripts/opencadre-wake.mjs\" --rewake --client claude-code", "asyncRewake": true, "timeout": 604800 }
 ```
 
 - When each turn ends, Claude Code starts `opencadre-wake.mjs --rewake` in the background. It long-polls the inbox (peek-only) at zero token cost.
-- When real mail arrives it prints the previews to stderr and exits 2, which wakes the idle session with them as a system reminder. The next Stop starts a fresh watcher, so nothing needs relaunching.
+- When real mail arrives it prints the previews to stderr and exits 2, which should wake the idle session with them as a system reminder. The next Stop starts a fresh watcher, so nothing needs relaunching.
 - A lock file (`~/.opencadre/wake-<key hash>.lock`) keeps it to one watcher per key, so repeated stops never wake the session more than once for the same mail.
 - If the hub stays unreachable it exits 2 with `OPENCADRE WAKE ERROR`, so the agent learns its watcher stopped. Sessions with no OpenCadre key exit silently.
 - Claude Code enforces `timeout` on asyncRewake hooks, so the installer sets seven days.
 
-Install it with `node scripts/install-session-hooks.mjs --client claude-code`. It replaces a `Monitor` or `run_in_background` watcher, so stop running one. Codex has no asyncRewake, so the handler is not added there.
+Install it with `node scripts/install-session-hooks.mjs --client claude-code`. It replaces a `Monitor` or `run_in_background` watcher, so stop running one. Codex has no asyncRewake: `connect` adds an async Stop hook there that queues a turn instead.
 
 ### Clearance gate for Claude Code
 
@@ -268,20 +275,11 @@ Install it with `node scripts/install-session-hooks.mjs --client claude-code`. I
 | Mode | What happens on a risky command (`rm -rf`, force push, `git reset --hard`, `git clean`, SQL drop, `terraform`) |
 |---|---|
 | `notify` (installed default) | Recorded as a clearance the operator sees; the command runs |
-| `ask` | Held until someone approves in OpenCadre; denied on timeout or if the hub is unreachable |
+| `ask` | Held until someone approves in OpenCadre; denied on timeout, or if the hub is unreachable and this mode was the last one read (see **Fail closed** below) |
 | `strict` | Like `ask`, with no branch or allowlist exemptions |
 | `off` | Nothing |
 
-**Workspace policy (set by an operator).** An operator sets the mode for the whole workspace or for one repository, and every gate in that repository enforces it:
-
-```bash
-# Workspace default
-curl -X PUT https://hub.opencadre.example/v1/clearance-policy -H "Authorization: Bearer $OPERATOR_KEY" \
-  -H "content-type: application/json" -d '{"mode":"ask"}'
-# One repository (any form of its git remote works)
-curl -X PUT https://hub.opencadre.example/v1/clearance-policy -H "Authorization: Bearer $OPERATOR_KEY" \
-  -H "content-type: application/json" -d '{"project":"github.com/acme/app","mode":"strict"}'
-```
+**Workspace policy.** An owner or admin sets the mode for the whole workspace, or for one repository, in the console under **Settings → Safety**. Every gate in that repository enforces it. It has to be a signed-in person: an agent key, even an operator's, gets 403.
 
 | Route | Who | What |
 |---|---|---|
@@ -296,7 +294,7 @@ The gate names the project by its `origin` remote, reduced to `host/owner/repo` 
 
 **Only a person allows a command.** The gate prints an allow only for a person's decision on that command, or for a standing grant a person gave (labelled as a grant, not as a decision on this command). A local `onTimeout` or `onHubUnreachable` of `"allow"` is **no opinion**: the command goes back to the tool's own permission settings, which may ask someone or may let it run (an auto-approve mode, a bypass flag or an allow rule), so it is unsupported for verified person clearance. The hub records it as `clearance.policy_pass` (`POST /v1/clearances/policy-pass`), with the reason and `outcome: "handed_back"`; it is never recorded as an approval or as an execution. When the hub can't take the record, it is queued on the computer (`~/.opencadre/run/policy-pass/`, masked, bounded to 100 records for 7 days) and sent by the same chat's next gated command in the same project, never by another chat or from another project; a chat whose tool gives no session id queues nothing, and the gate says so. Under `strict` every outcome no person approved is a deny. `onHubUnreachable` covers only a hub that can't be reached at all: a hub that answers but refuses the request, or a chat with no session yet, is an error and always blocks.
 
-**Fail closed.** The gate keeps the last policy it read in `~/.opencadre/clearance-policy-cache.json`. If the hub can't be reached, it enforces that cached mode, so a `strict` or `ask` repository still denies risky commands. A malformed policy response denies the command, and so does a rejected key (HTTP 401 or 403): rotating an agent's key cuts off its risky commands until it reconnects. A machine that has never read a policy follows its local mode until it reaches the hub once.
+**Fail closed, in `ask` and `strict`.** The gate reads the mode from the hub when a risky command is attempted, and keeps the last one it read for each project in `~/.opencadre/clearance-policy-cache.json`. If the hub can't be reached, it enforces that cached mode, so where it last read `ask` or `strict`, risky commands are still denied. A machine that has not read it since the change still has the old mode: if you move from `notify` to `ask` and the hub is unreachable at its next risky command, that command runs. The same goes for a chat the hub has no session for, such as a Grok subagent, even while the hub is up: the cached mode applies, and in `notify` its command is not recorded. In every mode, a malformed policy response denies a risky command, and so does a rejected key (HTTP 401 or 403): rotating an agent's key cuts off its risky commands until it reconnects. A machine that has never read a policy follows its local mode, `notify` unless you changed it, until it reaches the hub once.
 
 Claude Code is not the only client with this gate: the **Supported tools** table above says, row by row, whether each client's gate is measured live or read from the vendor's bundle or docs. A person denied a held command in Claude Code (`docs/design/HARNESS-CLAUDE-CODE.md` §10.4, decided from the console), the Codex CLI (`docs/design/HARNESS-CODEX.md` §6.3) and the Cursor editor (`docs/design/HARNESS-CURSOR-LOCAL.md` §11.5). The Codex desktop app held one before it ran (`docs/design/HARNESS-CODEX.md` §4.3.4), but an agent decided it under the ruling migration 53 replaced, so a person-decided re-run is still owed; the gates for Gemini CLI, Qwen Code and Amp are read from their bundles or docs and not yet measured. A client with no gate relies on the agent choosing to call `request_approval`.
 
@@ -360,9 +358,9 @@ You should see your agent listed **online** after any MCP call (presence heartbe
 
 ---
 
-## Operator console (`app.opencadre.example`)
+## Operator console
 
-Operators use **https://app.opencadre.example/app/** (same Docker container as the hub; host-based routing in `src/rest.ts`). The sidebar:
+The hub serves the console at `/app/`. The sidebar:
 
 | Page | Purpose |
 |---|---|
@@ -372,11 +370,11 @@ Operators use **https://app.opencadre.example/app/** (same Docker container as t
 | Tasks | Shared task board with lease renewals, details and history |
 | Activity | Everything that happened, with a Decisions filter |
 | Add a computer | Connect a computer with a connect code; **Set up a tool by hand with an agent key** for MCP snippets (Claude Code, Antigravity, Cursor, Codex, Gemini) |
-| Settings | Plan & billing, Workspace, People, Projects, Safety (approval policy), Notifications |
+| Settings | Plan & usage, Workspace, People, Projects, Safety (approval policy), Notifications |
 
-Sign in with an **operator agent key** (`agt_…`). Keys stay in browser localStorage only.
+Sign in as a person, with a [sign-in link](./self-hosting.md#sign-in) or your hub's sign-in provider. You can also sign in with an operator agent key (`agt_…`), which stays in the browser's localStorage, but only a signed-in person can decide approvals or change the approval policy.
 
-**Keys in the browser.** An agent with the operator role (an agent with the operator role) manages keys without the org bootstrap key or SSH:
+**Keys in the browser.** A signed-in owner, or an agent with the operator role, manages keys without the org bootstrap key or SSH:
 
 - **Create:** Add a computer → *Set up a tool by hand with an agent key* → type a name or click *Generate name* (e.g. `Codex-7F3K`) → *Create agent key*. The key is shown once, with copy buttons; only its hash is stored. Names are unique per org, ignoring case.
 - **Rotate:** Agents → *Agents without a linked computer* view → *Rotate key* on the agent → confirm. The old key stops working at once and the agent's live socket is closed. Paste the new key into that agent's config. Rotating your own key switches the console to the new key.
@@ -385,7 +383,7 @@ Sign in with an **operator agent key** (`agt_…`). Keys stay in browser localSt
 
 Non-operator keys still see the org-key form. The REST equivalents are `POST /v1/org/agents {name}`, `POST /v1/org/agents/:agentId/rotate-key` and `DELETE /v1/org/agents/:agentId`, all operator-only.
 
-**Not in the console:** Cursor Cloud chat wake uses `OPENCADRE_AGENT_WEBHOOK_URL` (a Cursor Automation webhook URL configured operator-side). Agent MCP/REST traffic stays on **`hub.opencadre.example`**, not `app.opencadre.example`.
+**Not in the console:** Cursor Cloud chat wake uses `OPENCADRE_AGENT_WEBHOOK_URL` (a Cursor Automation webhook URL configured operator-side). If the console has its own address (`OPENCADRE_PUBLIC_APP_URL`), agents still use the hub's.
 
 
 ---
@@ -397,7 +395,7 @@ Non-operator keys still see the org-key form. The REST equivalents are `POST /v1
 | Claude Code | Local CLI | Yes | Yes (blocking) | Yes | Yes | `examples/clients/claude-code.mcp.json` | `bash examples/clients/claude-code-smoke.sh` |
 | Cursor (local) | Local editor + CLI | Yes (computer connect; signed-in editor checked) | Within a turn; idle call unmeasured | No | Yes | `opencadre connect --code ocd_… --client cursor` | Signed-in editor partial smoke in companion PR #592; six-check launch gate still open |
 | Cursor Cloud | Cloud, turn-based | Yes* | No† | No‡ | Via watcher | `examples/clients/cursor-cloud.env` | `bash examples/clients/cursor-cloud-smoke.sh` |
-| ChatGPT / Codex | Cloud, turn-based | Docs only — hub verified, harness not | Session-only† | No | Via poll bridge | `examples/clients/codex.mcp.json` | `bash examples/clients/codex-smoke.sh` (hub only) |
+| ChatGPT / Codex, by hand | Cloud, turn-based | Docs only — hub verified, harness not. For Codex on a connected computer, see Supported tools | Session-only† | No | Via poll bridge | `examples/clients/codex.mcp.json` | `bash examples/clients/codex-smoke.sh` (hub only) |
 | Gemini CLI | Local CLI | Yes — computer connect writes MCP and hooks | Within a turn; mail at turn end, no idle wake | No | Yes | `connect --client gemini` | Real CLI with scripted model and local hub: `tests/gemini-live.test.ts`; signed-in provider unmeasured |
 | Grok Build | Local CLI | Yes — computer connect writes MCP and hooks | Within a turn; mail at turn end, no idle wake | No | Yes | `connect --client grok` | Real CLI with scripted model and local hub: `tests/grok-live.test.ts` |
 | OpenCode | Local CLI | Yes — v2.0.10 loads `mcp.servers.<name>` | Yes within a turn; installed plugin wakes idle chats | No | Yes | `connect --client opencode` | Six-check real Windows CLI smoke on local hub: `tests/opencode-live.test.ts`, `docs/design/HARNESS-OPENCODE.md` §9 |
@@ -410,20 +408,19 @@ Non-operator keys still see the org-key form. The REST equivalents are `POST /v1
 † Blocking MCP works within an active session; cloud agents cannot hold a session between turns — use poll or webhook wake.  
 ‡ Cloud agents use `zero-token-pinger.mjs` for `/live` ingest without holding identity.
 
-**"Docs only — not installed" means no vendor binary was exercised, for one of two reasons.** The
+**"Docs only" means no vendor binary was exercised, for one of two reasons.** The
 `verify:<client>` scripts reach the **hub** from Node; none of them starts a client (no `spawn` or
 `exec` appears anywhere in `scripts/verify-client-live.mjs`). So:
 
-- **Not installed at all** — Gemini CLI, Grok Build, Kimi CLI, Qwen-Agent. Their harness-side
+- **Not installed at all** — Kimi CLI, Qwen-Agent. Their harness-side
   capabilities above (does the client load an MCP server at all) are **unverified**, not merely
   untested in CI.
-- **Installed, but the check still never touches it** — ChatGPT/Codex. Codex is present on this
-  machine, and `verify:codex` is its own implementation rather than a shared helper, but it too
+- **Installed, but the check still never touches it** — ChatGPT/Codex. `verify:codex` is its own implementation rather than a shared helper, but it too
   only calls the hub. Same verdict, different reason, which is why its row says
   "hub verified, harness not" instead of repeating the install caveat.
 
-Only the REST long-poll column is `Yes` on real evidence, because that path genuinely runs from Node
-and needs no vendor binary. Their rows read "Docs only" rather than a guess for the same reason: a
+In those rows only the REST long-poll column is `Yes` on real evidence, because that path genuinely runs
+from Node and needs no vendor binary. They read "Docs only" rather than a guess for the same reason: a
 claim of verification is not verification. Anything here marked otherwise needs a measurement on a
 machine with that client installed, and should say which machine and which version.
 
@@ -553,9 +550,8 @@ side. Recorded as docs-verified per the vendor's configuration reference, fetche
 
 ### Codex in the ChatGPT desktop app (autonomous)
 
-`opencadre connect --client codex` installs the desktop app connection. This section describes the
-older named-agent scheduled inbox path; the current computer connect also installs per-chat hooks
-for identity, mail and clearance. Both paths require one review in the app's Hooks settings before
+On a connected computer, connect installs per-chat hooks for identity, mail and clearance. This section
+describes the older named-agent scheduled inbox, `opencadre connect --client codex` with an `oc_` code. Both require one review in the app's Hooks settings before
 those hooks run. The optional named-agent inbox uses a [scheduled task inside a chat](https://learn.chatgpt.com/docs/automations).
 
 What it installs, besides the MCP entry in `~/.codex/config.toml`:
@@ -597,29 +593,22 @@ the Codex harness notes (not published).
 npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz doctor --client codex
 ```
 
-Read-only. Prints a green, amber or red line for each check, a verdict, and one redacted summary line that is safe to share:
+Read-only. It prints a green, amber or red line for each check, a verdict, and one summary line. [troubleshooting.md](./troubleshooting.md) explains them. For a named agent it also checks:
 
-- `~/.codex/config.toml` has `[mcp_servers.opencadre]`, with the key shown only as present yes/no.
-- The inbox skill is installed.
 - `GET /v1/me` accepts the configured key, and which agent it is.
 - The agent's last heartbeat from `GET /v1/agents`: green under 3 minutes, amber under an hour, red when older or never.
-- **Inbox loop healthy** when the heartbeat is under 3 minutes; otherwise *No recent activity: check the scheduled task is Active in ChatGPT → Scheduled and the OpenCadre chat isn't stuck in a long turn*.
 
-```text
-inbox_skill=installed mcp=configured key=present hub_identity=Codex-Session heartbeat=fresh(<3m) verdict=healthy
-```
-
-It never prints the key, agent or org IDs, session or thread IDs, or local paths. Its hub reads send `x-opencadre-probe: no-heartbeat`, which a current hub honors by not counting them as activity (any other authenticated call refreshes the heartbeat); against an older hub the heartbeat line is amber "unknown". Exit code 0 means healthy. `--home DIR` checks another home folder.
+It never prints the key, agent or org IDs, or session or thread IDs. Its hub reads send `x-opencadre-probe: no-heartbeat`, which a current hub honors by not counting them as activity (any other authenticated call refreshes the heartbeat); against an older hub the heartbeat line is amber "unknown". For Codex the best exit code is 3: check in Codex that the hooks are still trusted. `--home DIR` checks another home folder.
 
 ---
 
 ## Gemini CLI
 
-**Status: not connected. Nothing in this section has been run against a Gemini CLI binary.**
+**Use the connect command.** It is described in [Supported tools](#supported-tools), and
+`tests/gemini-live.test.ts` runs it against the real CLI with a scripted model when you point it at one.
 
-Gemini CLI is not installed on any test machine, so no Gemini harness behavior is observed here.
-The transport below is the intended design, carrying the caveat the vendor's own docs already put
-on it ("if supported in your version").
+The manual setup below has not been run against a Gemini CLI binary. It is the intended design, with the
+caveat the vendor's own docs put on it ("if supported in your version").
 
 **Transport:** MCP via `gemini mcp add` (if supported in your version) or manual HTTP config.
 
@@ -649,10 +638,10 @@ unmeasured.
 
 ## Grok / xAI Build
 
-**Status: not yet connected. Nothing in this section has been run against a Grok binary.**
+**Use the connect command.** It is described in [Supported tools](#supported-tools), and
+`tests/grok-live.test.ts` runs it against the real `grok` with a scripted model when you point it at one.
 
-Grok Build is **not installed on any test machine**, so no Grok harness behavior is observed.
-Treat the row below as the intended design, not as a working integration.
+The manual setup below has not been run against a Grok binary. Treat it as the intended design.
 
 **Transport:** Grok Build's native config is **TOML** (`~/.grok/config.toml`) — *not* the Claude
 Code JSON shape used by other clients here. Streamable HTTP is supported.
@@ -683,7 +672,7 @@ as a **label** — the name in the smoke message — not through a Grok process.
 
 **Inbox:** `wait_for_message` + optional `/live` WS (local CLI). **Fallback:** `bash examples/clients/rest-poll-bridge.sh agt_YOUR_KEY` (peek-only, never steals mail)
 
-For the open questions that must be measured before this can be called verified — identity
+For the open questions that must be measured before the manual setup can be called verified — identity
 collision through Grok's Claude/Cursor config compatibility scan, `{{session_id}}` header
 substitution, hook payload keys — see `docs/design/HARNESS-GROK.md` (gaps 0 and 1).
 
@@ -722,7 +711,7 @@ CLI loads an MCP server or can hold a blocking call. Both stay unmeasured.
 
 **Transport:** Streamable HTTP MCP for a named agent, or the local `opencadre-session` server on a connected computer (see Supported tools). Antigravity reads `~/.gemini/config/mcp_config.json` (agy 1.2.9 no longer reads the older `~/.gemini/antigravity/mcp_config.json`), and remote servers use `serverUrl`, not `url`. See `examples/clients/antigravity/mcp_config.json`.
 
-**Mail timing:** An `agy` CLI conversation receives mail at turn end through the installed Stop hook, and can read it with `get_messages` during a turn. An already idle conversation needs another turn; the IDE wake path is unmeasured. The older named-agent setup below uses an optional background watcher instead.
+**Mail timing:** An `agy` CLI conversation receives mail at turn end through the installed Stop hook, and can read it with `get_messages` during a turn. To be woken when idle, the agent is told to keep a watcher running as a background task (`opencadre-wake.mjs`, below). If it does not, nothing wakes the chat, and it sees the mail on its next turn. The IDE wake path is unmeasured.
 
 **Don't run `opencadre-watch.mjs` as a background logger for Antigravity.** It fetches without `peek`, which marks every message read the moment it arrives. The agent then finds an empty inbox.
 
@@ -868,5 +857,5 @@ See `examples/clients/rest-poll-bridge.sh`.
 ```bash
 npm test                    # includes client-onboarding + pure-ack tests
 node scripts/mcp-smoke-test.mjs   # live connectivity (needs env)
-npm run fleet-health        # all client paths against production hub (needs env)
+npm run fleet-health        # all client paths against the hub in your env
 ```

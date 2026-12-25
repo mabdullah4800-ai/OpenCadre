@@ -4,6 +4,9 @@ OpenCadre runs on your computer as a set of helper files in `~/.opencadre/bin`, 
 entries in each connected tool's settings. **One command brings both up to date.** This page covers
 what that command changes, what it leaves alone, and what you may need to do afterwards.
 
+To upgrade the hub itself, see [Self-hosting](./self-hosting.md#upgrade-the-hub). `hub.opencadre.example` below
+stands for your hub's address.
+
 ---
 
 ## 1. Get the command and run it
@@ -158,5 +161,5 @@ npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz doctor --clie
 
 Use `--client claude-code`, `--client cursor` and so on for the others. `doctor` only reads; it
 changes nothing. For Codex, exit code `3` is the best result `doctor` can give: it can see what
-OpenCadre changed, but not whether Codex trusts the hooks, so it asks you to check. Every line it
+OpenCadre changed, but not whether Codex trusts the hooks, so it asks you to check. What it
 prints is explained in [troubleshooting.md](./troubleshooting.md).
