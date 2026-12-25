@@ -801,6 +801,25 @@ export function checkDeviceSession(
   };
 }
 
+/** The refusals that leave a chat without a session in a project the workspace has enabled: none exists, it could be more
+ * than one, or the computer or the plan has no room for another. The workspace's clearance mode still binds that chat. */
+const UNSEATED: ReadonlySet<DeviceAuthFailure> = new Set(["no_session", "ambiguous_session", "too_many_sessions", "plan_limit"]);
+
+/** Whose clearance policy answers a chat checkDeviceSession just refused, or null when the refusal is not one of UNSEATED.
+ * Those are reached only by a real, unpaused credential in an enabled project, so this repeats none of those checks.
+ * `home` is the project the chat's agent would belong to. `lapsed` is set on a workspace whose bill lapsed: it takes no
+ * approval requests, so its mode must not hold a command. */
+export function policyScopeWithoutSession(
+  bearer: string | undefined,
+  headers: IncomingHttpHeaders | Record<string, unknown>,
+  reason: DeviceAuthFailure,
+): { orgId: string; home: string; lapsed: ReadOnlyRefusal | null } | null {
+  const device = UNSEATED.has(reason) && isDeviceCredential(bearer) ? findDeviceByCredential(bearer) : null;
+  const projectKey = projectKeyOf(readSessionHints(headers)?.project);
+  if (!device || !projectKey) return null;
+  return { orgId: device.org_id, home: resolveIncomingProjectKey(device.org_id, projectKey), lapsed: readOnlyRefusal(device.org_id, "POST") };
+}
+
 /**
  * A device request that must NOT create a seat: a Codex proxy's startup traffic (initialize, tools/list, ping,
  * notifications) once its chats name themselves by stamp. Every Codex process used to join the roster as a
