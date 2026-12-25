@@ -108,8 +108,16 @@ Stop it first (Ctrl-C in its window), then run this again for a new sign-in link
 To run a second hub beside it, give it its own port (--port) and its own database file (OPENCADRE_DB_PATH).`);
   }
   const why = error === "EADDRINUSE" ? `Port ${port} is already in use on this computer.` : `This computer does not allow listening on port ${port} (${error}).`;
-  // A port this computer refuses often has refused neighbours: ports below 1024 on Linux and macOS.
-  const other = error !== "EADDRINUSE" ? (port === 8787 ? 8788 : 8787) : port < 65_535 ? port + 1 : port - 1;
+  let other = port < 65_535 ? port + 1 : port - 1;
+  if (error !== "EADDRINUSE") {
+    // A port this computer refuses often has refused neighbours: ports below 1024 on Linux and macOS, blocks on Windows.
+    other = 8787;
+    for (const candidate of [8787, 18_787, 28_787, 38_787, 48_787]) {
+      if (candidate === port || await bindError(candidate)) continue;
+      other = candidate;
+      break;
+    }
+  }
   stop(`${why}\nPick another port:\n\n  node scripts/quickstart.mjs --port ${other}`);
 }
 
@@ -132,7 +140,7 @@ async function untilHealthy(base) {
 const { port, email } = options();
 const major = Number(process.versions.node.split(".")[0]);
 if (major < 22) stop(`OpenCadre needs Node 22 or 24. This is Node ${process.versions.node}.`);
-if (!existsSync(join(ROOT, "node_modules"))) stop("The hub's packages are not installed yet. Run this first:\n\n  npm install");
+if (!existsSync(join(ROOT, "node_modules"))) stop("The hub's packages are not installed yet. Run this first:\n\n  npm ci");
 
 say("OpenCadre quickstart");
 await requireFreePort(port);

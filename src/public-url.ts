@@ -30,11 +30,16 @@ export const publicHubUrl = (): string => configured("OPENCADRE_PUBLIC_HUB_URL")
 /** The console's public origin. The hub serves the console itself unless it is told otherwise. */
 export const publicConsoleUrl = (): string => configured("OPENCADRE_PUBLIC_APP_URL") ?? publicHubUrl();
 
-/** What to warn about at startup, or null: a hub meant for other computers whose links only work on this one. */
+const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
+
+/** What to warn about at startup, or null: a hub meant for other computers that does not know its public address. */
 export function publicAddressProblem(signInProvider: boolean): string | null {
-  if (configured("OPENCADRE_PUBLIC_HUB_URL") || configured("OPENCADRE_PUBLIC_APP_URL")) return null;
+  if (configured("OPENCADRE_PUBLIC_HUB_URL")) return null;
   if (process.env.NODE_ENV !== "production" && !signInProvider) return null;
-  return `no public address is set, so sign-in, links and connect commands use ${listeningUrl()}, which works only on this computer. Set OPENCADRE_PUBLIC_HUB_URL to the address people reach this hub at`;
+  const url = listeningUrl();
+  const uses = configured("OPENCADRE_PUBLIC_APP_URL") ? "connect commands and agents' sign-in" : "sign-in, links and connect commands";
+  const reach = LOOPBACK_HOST.test(new URL(url).hostname) ? "works only on this computer" : "other computers may not reach";
+  return `OPENCADRE_PUBLIC_HUB_URL is not set, so ${uses} use ${url}, which ${reach}. Set it to the address people reach this hub at`;
 }
 
 /** What requestConsoleUrl needs from a request. */
@@ -45,8 +50,6 @@ export interface RequestAddress {
   /** The address the connection arrived at (socket.localAddress). */
   localAddress: string | undefined;
 }
-
-const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
 
 /** The console's origin for a link handed to a person: a sign-in link, an invite.
  *
