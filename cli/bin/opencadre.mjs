@@ -30,6 +30,9 @@
 //       Prints a short report (one result line, a numbered "What you need to do" list only when something is owed, and
 //       whether backups were made); --verbose prints the full one, which is also saved to ~/.opencadre/last-upgrade.txt.
 //       `connect` does the same with its file list (~/.opencadre/last-connect.txt).
+//   opencadre ask <claude|codex>[,<claude|codex>] ["<question>" | -] [--review [--base REF]] [--timeout S] [--json] [--thread ID]
+//       Ask another installed coding agent, read-only, for an opinion or a review of the git diff (cli/lib/ask.mjs,
+//       docs/ask.md). Runs on this computer with no hub; --thread also posts the answers to a hub thread.
 //
 // Steps: pick the client, check its config parses, redeem the code, write the MCP entry (with a
 // .bak-<timestamp> of the old file), install the fleet helpers into ~/.opencadre/bin, merge session
@@ -48,6 +51,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync }
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
+import { ASK_USAGE, parseAsk, runAsk } from "../lib/ask.mjs";
 import { CLIENTS, claudeExecutable, detectClients, findOnPath, hasConfigWriter, planClientConfig, readExistingServer } from "../lib/clients.mjs";
 import { planInboxSetup, planInboxSkill, planSessionInboxSetup, planSessionInboxSkill, copyToClipboardHint } from "../lib/codex-app.mjs";
 import { fetchCliManifest, runDoctor, updateCheck } from "../lib/doctor.mjs";
@@ -64,7 +68,7 @@ import {
 } from "../lib/device.mjs";
 import { hubCall, projectHeaders, projectIdentity, resolveHub, runSessionCommand, SESSION_COMMANDS, SESSION_USAGE, syncProjectAllowlist } from "../lib/session.mjs";
 
-const USAGE = `usage: opencadre connect --code oc_XXXXXXXXXX [--hub URL] [--client auto|${CLIENTS.join("|")}] [--project DIR] [--replace] [--dry-run] [--verbose]\n       opencadre connect --code ocd_XXXXXXXXXX [--hub URL] [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]\n       opencadre connect [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]   (re-run setup on a connected computer)\n       opencadre connect --upgrade [--hub URL] [--force] [--dry-run] [--offline] [--verbose]   (install this CLI's helpers, verified against the hub, and bring every connected tool's OpenCadre config current)\n       opencadre doctor --client <tool> [--home DIR]   (one tool: reports the launch gate's capabilities)\n       opencadre update [--status | --check [--hub URL] | --policy notify|off] [--home DIR]   (this computer's update policy, and a manual check against the hub)\n       ${SESSION_USAGE}`;
+const USAGE = `usage: opencadre connect --code oc_XXXXXXXXXX [--hub URL] [--client auto|${CLIENTS.join("|")}] [--project DIR] [--replace] [--dry-run] [--verbose]\n       opencadre connect --code ocd_XXXXXXXXXX [--hub URL] [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]\n       opencadre connect [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]   (re-run setup on a connected computer)\n       opencadre connect --upgrade [--hub URL] [--force] [--dry-run] [--offline] [--verbose]   (install this CLI's helpers, verified against the hub, and bring every connected tool's OpenCadre config current)\n       opencadre doctor --client <tool> [--home DIR]   (one tool: reports the launch gate's capabilities)\n       opencadre update [--status | --check [--hub URL] | --policy notify|off] [--home DIR]   (this computer's update policy, and a manual check against the hub)\n       ${ASK_USAGE}\n       ${SESSION_USAGE}`;
 const DEFAULT_HUB = "https://hub.opencadre.example";
 const LABELS = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", cursor: "Cursor", antigravity: "Antigravity", gemini: "Gemini CLI", grok: "Grok Build", opencode: "OpenCode", qwen: "Qwen Code", amp: "Amp", kilo: "Kilo Code", cline: "Cline", devin: "Devin", droid: "Factory Droid", crush: "Crush", vibe: "Mistral Vibe", goose: "Goose", copilot: "Copilot CLI", windsurf: "Windsurf", reasonix: "Reasonix" };
 // Overridable so tests can exercise a hub that never answers without waiting 30 s.
@@ -178,6 +182,8 @@ function noteHookRetrust(client, hooks, notes) {
 }
 
 function parseCli() {
+  // Its options are its own, so it is parsed apart from the other commands.
+  if (process.argv[2] === "ask") return parseAsk(process.argv.slice(3));
   let parsed;
   try {
     parsed = parseArgs({
@@ -1415,6 +1421,10 @@ async function connectMachine(opts) {
 async function main() {
   const opts = parseCli();
   if (!opts) return console.log(USAGE);
+  if (opts.command === "ask") {
+    process.exitCode = await runAsk(opts);
+    return;
+  }
   if (opts.command === "doctor") {
     const cwd = process.cwd();
     const cursorProject = opts.client === "cursor" && !opts.homeOverride && resolve(cwd).toLowerCase() !== resolve(opts.home).toLowerCase() && (existsSync(join(cwd, ".cursor")) || existsSync(join(cwd, ".git")));

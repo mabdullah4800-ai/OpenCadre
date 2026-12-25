@@ -54,10 +54,10 @@ export function findOnPath(name, env = process.env) {
   return null;
 }
 
-/** The claude binary as { command, args } runnable without a shell, or null. Node can't spawn a
+/** A tool's binary as { command, args } runnable without a shell, or null. Node can't spawn a
  * .cmd shim shell-free on Windows, so an npm shim resolves to the program it wraps. */
-export function claudeExecutable(env = process.env) {
-  const found = findOnPath("claude", env);
+export function toolExecutable(name, env = process.env) {
+  const found = findOnPath(name, env);
   if (!found || !found.toLowerCase().endsWith(".cmd")) return found ? { command: found, args: [] } : null;
   const target = [...readFileSync(found, "utf8").matchAll(/"%dp0%\\([^"]+)"/g)].at(-1)?.[1];
   const file = target && join(dirname(found), target);
@@ -65,6 +65,8 @@ export function claudeExecutable(env = process.env) {
   if (/\.exe$/i.test(file)) return { command: file, args: [] };
   return /\.[cm]?js$/i.test(file) ? { command: process.execPath, args: [file] } : null;
 }
+
+export const claudeExecutable = (env = process.env) => toolExecutable("claude", env);
 
 /** True when `file` (an `amp` found on PATH) is Amp's CLI rather than another program of the same name. */
 function isAmpBinary(file) {
@@ -318,7 +320,7 @@ const TABLE_HEADER = /^\s*\[\[?([^[\]]+)\]\]?\s*(#.*)?$/;
 const tableName = (line) =>
   line.match(TABLE_HEADER)?.[1].split(".").map((s) => s.trim().replace(/^(["'])(.*)\1$/, "$2")).join(".");
 
-function splitTables(text) {
+export function splitTables(text) {
   const sections = [{ name: null, lines: [] }];
   for (const line of text.split(/\r?\n/)) {
     const name = tableName(line);
