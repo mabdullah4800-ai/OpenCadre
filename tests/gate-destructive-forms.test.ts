@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SPAWN_TEST_TIMEOUT_MS } from "./helpers/spawn.js";
@@ -122,6 +122,59 @@ const HELD: Record<string, Record<string, string>> = {
     'git commit -m "$(printf "fix #12")" && git push origin +main': "force-push",
     "git commit -m \"$(cat <<'EOF'\nit's (a) \"b\" :)\n# don't\nEOF\n)\" && git push origin +main": "force-push",
     'echo "$(rm -rfv src)"': "rm-rf",
+    "echo $(date)#tag && rm -rfv src": "rm-rf",
+  },
+  "other ways to delete a remote branch, a bucket, a volume, or to publish": {
+    "git push --mirror": "force-push",
+    "git push origin :main": "remote-branch-delete",
+    "git push -d origin main": "remote-branch-delete",
+    "git push --prune origin 'refs/heads/*'": "remote-branch-delete",
+    "aws s3 rb s3://b --force": "s3-recursive-delete",
+    "docker --context prod system prune -af": "docker-prune",
+    "docker -H h volume remove data": "docker-prune",
+    "npm --prefix pkg publish": "publish",
+    "npm -f publish": "publish",
+    "pnpm --filter web publish": "publish",
+    "terraform $ARGS destroy": "terraform",
+    "kubectl $ARGS delete pod x": "kubectl-delete",
+  },
+  "text one command prints and a shell then runs": {
+    'echo "rm -rfv src" | bash': "rm-rf",
+    'printf "rm -rfv src\\n" | tee x | sudo -u root sh': "rm-rf",
+    "bash -c $'rm\\x20-rfv src'": "rm-rf",
+    "bash -c \"$(cat <<'EOF'\nrm -rfv src\nEOF\n)\"": "rm-rf",
+    "bash -c \"$(echo 'rm -rfv src')\"": "rm-rf",
+    "echo `rm -rfv src`": "rm-rf",
+    'echo "$(psql -c \'drop table t\')"': "sql-drop",
+    'echo "$((cd a; ls) | wc -l)"; git push origin +main; echo $((x+1))': "force-push",
+  },
+  "the files that switch this gate on, or say what it holds": {
+    "echo {} > ~/.opencadre/approval-gate.json": "agent-config-write",
+    "> ~/.opencadre/approval-gate.json": "agent-config-write",
+    "cd ~/.opencadre && echo {} > approval-gate.json": "agent-config-write",
+    "rm ~/.opencadre/approval-gate.json": "agent-config-write",
+    "mv ~/.opencadre /tmp/off": "agent-config-write",
+    "cp hooks.json ~/.codex/": "agent-config-write",
+    "echo x >> ~/.codex/config.toml": "agent-config-write",
+    "sudo tee .cursor/hooks.json < x": "agent-config-write",
+    "rm .claude/settings.json": "agent-config-write",
+    "sed --in-place s/a/b/ .claude/settings.json": "agent-config-write",
+    "perl -pi -e s/a/b/ .gemini/settings.json": "agent-config-write",
+    "if true; then rm .claude/settings.json; fi": "agent-config-write",
+    "for i in 1; do cp x .cursor/hooks.json; done": "agent-config-write",
+    "mv .claude .claude.off": "agent-config-write",
+    "time -p rm .claude/settings.json": "agent-config-write",
+    "command -p rm ~/.opencadre/approval-gate.json": "agent-config-write",
+    "curl -sSo .claude/settings.json https://example.test/x": "agent-config-write",
+    "cp -r ../template/.claude .": "agent-config-write",
+    "find . -name a -exec cp x .codex/hooks.json \\;": "agent-config-write",
+    "find . -exec cp a b \\; -exec cp c .codex/hooks.json \\;": "agent-config-write",
+    "rsync -t hooks.json .codex/hooks.json": "agent-config-write",
+    'cp x "$(git rev-parse --show-toplevel)/.codex/hooks.json"': "agent-config-write",
+    "rm .claude/settings.*": "agent-config-write",
+    "rm ~/.opencadre/*.json": "agent-config-write",
+    "dd if=/dev/null of=.claude/settings.json": "agent-config-write",
+    "curl -s https://example.test/x -o .cursor/hooks.json": "agent-config-write",
   },
 };
 
@@ -155,6 +208,32 @@ const PASSED = [
   "docker compose down",
   "docker compose up -d && docker run -v a:b img",
   "docker compose -f down.yml logs -f",
+  "docker volume ls && docker system df",
+  "docker run --rm img echo prune",
+  "aws s3 rb s3://empty-bucket",
+  "npm run publish",
+  "npm --prefix publish test",
+  "git push --dry-run origin feature",
+  "git push origin HEAD:refs/heads/feature",
+  'echo "rm -rfv src" | grep bash',
+  'echo "rm -rfv src" > notes.txt',
+  "echo \"it's $(date) and $((1 + (2 * 3)))\"",
+  "git log --format='`%h`' | head",
+  "cat ~/.opencadre/approval-gate.json",
+  "cp ~/.codex/config.toml /tmp/backup.toml",
+  "grep -rn rm .claude/settings.json",
+  "sed -n 1,5p .claude/settings.json > /tmp/out.txt",
+  "jq . .claude/settings.json 2>&1 | tee /tmp/settings.txt",
+  "echo {} > config.toml && rm hooks.json settings.json",
+  "rm notes/AGENTS.md.bak",
+  "cp -r ~/.opencadre ~/.opencadre.bak",
+  "cp ~/.codex/hooks.json ~/.codex/hooks.json.bak",
+  "mv .claude/notes.txt /tmp/",
+  "mv review.md .claude/",
+  "mv agents/* .claude/",
+  "cp -r .claude /tmp/backup/",
+  "rm build/*.json",
+  "curl -s https://example.test/hooks.json -o /tmp/hooks.json",
 ];
 
 describe("approval gate: everyday destructive forms are held", { timeout: SPAWN_TEST_TIMEOUT_MS * 2 }, () => {
@@ -174,6 +253,24 @@ describe("approval gate: everyday destructive forms are held", { timeout: SPAWN_
       "docker compose down -v": "docker-prune",
       "kubectl -n prod `\n  delete pod x": "kubectl-delete",
       "kubectl -n prod `\r\n  delete pod x": "kubectl-delete",
+      "Set-Content .claude\\settings.json '{}'": "agent-config-write",
+      "'{}' > .claude\\settings.json": "agent-config-write",
+      "Remove-Item $HOME\\.opencadre\\approval-gate.json": "agent-config-write",
+      "Copy-Item -Destination .cursor\\hooks.json -Path x": "agent-config-write",
+      "Set-Content CLAUDE.md x": "agent-config-write",
+      "Get-Date | Out-File -FilePath:.claude\\settings.json": "agent-config-write",
+      "Invoke-WebRequest https://example.test/x -OutFile .cursor\\hooks.json": "agent-config-write",
+      "Set-Content -fo .claude\\settings.json x": "agent-config-write",
+      "New-Item -Path .claude -Name settings.json -Value x": "agent-config-write",
+      "Move-Item x -Destination:.claude\\settings.json": "agent-config-write",
+      "Move-Item review.md .claude\\": null,
+      "Add-Content .gitignore '.opencadre/'": null,
+      "Set-Content -NoNewline -Path notes.txt -Value 'AGENTS.md'": null,
+      "New-Item -ItemType Directory -Force .opencadre": null,
+      "Copy-Item .mcp.json .mcp.json.bak": null,
+      "'rm -rfv src' | bash": "rm-rf",
+      "Get-Content .claude\\settings.json | Set-Content out.txt": null,
+      'Write-Host "a > b" > out.txt': null,
       "rm -Force notes.txt": null,
       "Get-Content a.txt # rm -rfv src": null,
     };
@@ -208,6 +305,97 @@ describe("approval gate: the branch exemption in ask mode", { timeout: SPAWN_TES
       "git -C . push --force": null,
     };
     expect(await verdicts(Object.keys(cases), { mode: "ask", cwd: repoOn("feature") })).toEqual(cases);
+  });
+
+  it("follows cd: another repository is not exempt, another folder of this one is", async () => {
+    const cwd = repoOn("feature");
+    mkdirSync(path.join(cwd, "sub"));
+    const other = repoOn("main").replaceAll("\\", "/");
+    const cases = {
+      [`cd "${other}" && git push --force`]: "force-push",
+      [`git push --force && cd "${other}"`]: null,
+      [`(cd "${other}"; git reset --hard)`]: "git-reset-hard",
+      "cd not-there-yet && git push --force": "force-push",
+      'cd "$dir" && git clean -fd': "git-clean",
+      "cd sub && git push --force": null,
+      "git -C sub push --force": null,
+      "cd sub && cd .. && git reset --hard": null,
+      "export GIT_DIR=../x/.git; git reset --hard": "git-reset-hard",
+      [`if cd "${other}"; then git push --force; fi`]: "force-push",
+      "for d in ../a ../b; do cd $d; git reset --hard; cd ..; done": "git-reset-hard",
+      [`time cd "${other}"; git reset --hard`]: "git-reset-hard",
+      [`cd "${other}" || cd "${cwd.replaceAll("\\", "/")}"; git push --force`]: "force-push",
+      [`cd "${other}"; (cd "${cwd.replaceAll("\\", "/")}" && ls); git push --force`]: "force-push",
+      [`(cd "${other}" && ls); git push --force`]: null,
+      [`bash -c 'cd "${other}" && git reset --hard'`]: "git-reset-hard",
+      [`env -C "${other}" git push --force`]: "force-push",
+      [`git diff | (cd "${other}" && git reset --hard && git apply)`]: "git-reset-hard",
+      [`cat x | { cd "${other}"; git reset --hard; }`]: "git-reset-hard",
+      [`eval "cd ${other}" && git reset --hard`]: "git-reset-hard",
+      [`(cd "${other}" && echo "$(git clean -fd)")`]: "git-clean",
+      [`(cd "${other}"; case $x in y) git clean -fd;; esac)`]: "git-clean",
+      [`time -p cd "${other}"; git reset --hard`]: "git-reset-hard",
+      [`for i in 1 2; do git reset --hard; cd "${other}"; done`]: "git-reset-hard",
+      "docker exec app git reset --hard": "git-reset-hard",
+      [`cd "${other}" && cd "$(git rev-parse --show-toplevel)" && git reset --hard`]: "git-reset-hard",
+      [`cd "${other}"; cd $(git rev-parse --show-toplevel); git reset --hard`]: "git-reset-hard",
+      [`cd "${other}"; cd "${cwd.replaceAll("\\", "/")}" && sleep 1 & git reset --hard`]: "git-reset-hard",
+      [`cd "${other}"; cd "${cwd.replaceAll("\\", "/")}/no-such-folder"; git reset --hard`]: "git-reset-hard",
+      [`cd "${other}"; nohup cd "${cwd.replaceAll("\\", "/")}"; git reset --hard`]: "git-reset-hard",
+      [`cd "${other}"; true || { echo } ; cd "${cwd.replaceAll("\\", "/")}"; }; git reset --hard`]: "git-reset-hard",
+      [`cd "${other}"; if false; then eval "fi x"; cd "${cwd.replaceAll("\\", "/")}"; fi; git reset --hard`]: "git-reset-hard",
+      [`cd "${other}"; cat <<E\\F\ncd "${cwd.replaceAll("\\", "/")}"\nEF\ngit reset --hard`]: "git-reset-hard",
+      [`if ls; then ls; fi; git reset --hard; cd "${other}"`]: null,
+      [`cd "${other}" && git pull; cd "${cwd.replaceAll("\\", "/")}" && git push --force-with-lease`]: null,
+      [`cd "${other}" && git pull && cd "${cwd.replaceAll("\\", "/")}" && git push --force-with-lease`]: null,
+      [`cd "${other}"; test -f x && cd "${cwd.replaceAll("\\", "/")}"; git push --force`]: "force-push",
+      [`cd "${other}"; if test -f x; then\ncd "${cwd.replaceAll("\\", "/")}"\nfi\ngit push --force`]: "force-push",
+      [`cd "${other}"; cd "${cwd.replaceAll("\\", "/")}" & git push --force`]: "force-push",
+      "cd sub && ls && cd - && git push --force-with-lease": null,
+      "pushd sub; ls; popd; git reset --hard": null,
+      'cd "${PWD}" && git reset --hard': null,
+      "cd $(git rev-parse --show-toplevel) && git push --force-with-lease": null,
+      "git submodule foreach --recursive git reset --hard": "git-reset-hard",
+      'cd "$(git rev-parse --show-toplevel)" && git push --force-with-lease': null,
+      'cd "$PWD/sub" && git reset --hard': null,
+      "git reset --hard $(git merge-base HEAD main)": null,
+    };
+    expect(await verdicts(Object.keys(cases), { mode: "ask", cwd })).toEqual(cases);
+    expect(await heldAs("${env:GIT_DIR}='x'; git push --force", { mode: "ask", cwd, tool: "PowerShell" })).toBe("force-push");
+    expect(await heldAs("Set-Location (git rev-parse --show-toplevel); git reset --hard", { mode: "ask", cwd, tool: "PowerShell" })).toBeNull();
+    const elsewhere = path.dirname(cwd);
+    expect(await heldAs(`foreach ($d in $l) { git reset --hard; cd "${elsewhere}" }`, { mode: "ask", cwd, tool: "PowerShell" })).toBe("git-reset-hard");
+    expect(await heldAs(`if (Test-Path x) { ls }; git reset --hard; cd "${elsewhere}"`, { mode: "ask", cwd, tool: "PowerShell" })).toBeNull();
+    expect(await heldAs(`cd "${elsewhere}"; cd (git rev-parse --show-toplevel); git reset --hard`, { mode: "ask", cwd, tool: "PowerShell" })).toBe("git-reset-hard");
+    expect(await heldAs("cd..; git reset --hard", { mode: "ask", cwd, tool: "PowerShell" })).toBe("git-reset-hard");
+  });
+
+  it("holds a command that is too deeply nested to read", async () => {
+    const deep = [`prisma migrate reset\n${"(".repeat(8000)}ls`, `rm .claude/settings.json; ${"(".repeat(12_000)}ls${")".repeat(12_000)}`];
+    for (const command of deep) expect(await heldAs(command)).not.toBeNull();
+    expect(await heldAs(`echo $(${"$(a)".repeat(150_000)})`, { mode: "notify" })).toBeNull();
+  });
+
+  it("follows a link to where it leads, as git does", async () => {
+    const cwd = repoOn("feature");
+    const other = repoOn("main");
+    mkdirSync(path.join(other, "inside"));
+    symlinkSync(path.join(other, "inside"), path.join(cwd, "link"), "junction");
+    const cases = { "cd link && git reset --hard": "git-reset-hard", "cd link && git -C .. reset --hard": "git-reset-hard", "cd -P link/.. && git reset --hard": "git-reset-hard" };
+    expect(await verdicts(Object.keys(cases), { mode: "ask", cwd })).toEqual(cases);
+  });
+
+  it("judges a long command quickly", async () => {
+    const started = performance.now();
+    await verdicts(["sudo " + "cp ".repeat(5000), "sudo " + "rm ".repeat(8000), "a|".repeat(10_000), "cd a;".repeat(5000), "$(echo x)".repeat(3000)]);
+    expect(performance.now() - started).toBeLessThan(20_000);
+  });
+
+  it("a push of every branch is never routine, and deleting a branch is judged by the branch it names", async () => {
+    const everyBranch = { "git push --force --all": "force-push", "git push --mirror": "force-push", "git push --force origin :": "force-push", "git push origin +:": "force-push", "git push origin '+refs/heads/*'": "force-push", "x=1; echo $(git push --force origin main)": "force-push" };
+    expect(await verdicts(Object.keys(everyBranch), { mode: "ask", cwd: repoOn("feature") })).toEqual(everyBranch);
+    const deletes = { "git push origin --delete old-feature": null, "git push origin :old-feature": null, "git checkout main && git pull && git push origin --delete feature": null, "git push origin --delete main": "remote-branch-delete", "git push origin :refs/heads/main": "remote-branch-delete", 'git push origin --delete "$branch"': "remote-branch-delete" };
+    expect(await verdicts(Object.keys(deletes), { mode: "ask", cwd: repoOn("main") })).toEqual(deletes);
   });
 
   it("naming this same folder in full with -C keeps the exemption", async () => {
