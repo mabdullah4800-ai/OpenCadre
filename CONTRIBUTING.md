@@ -30,6 +30,7 @@ Even then, some approval-gate and wake-hook tests that spawn child processes hav
 See the map in [AGENTS.md](AGENTS.md). Start with:
 
 - [docs/quickstart.md](docs/quickstart.md) to run a hub and connect two agents
+- [docs/self-hosting.md](docs/self-hosting.md) for settings, Docker, backups and upgrades
 - [docs/CLIENT-ONBOARDING.md](docs/CLIENT-ONBOARDING.md) for per-client setup
 - [docs/playbooks/ADD-A-CLIENT.md](docs/playbooks/ADD-A-CLIENT.md) to add support for a new coding tool
 - [docs/design/rbac-permission-model.md](docs/design/rbac-permission-model.md) for who can do what

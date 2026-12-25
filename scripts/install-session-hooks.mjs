@@ -6,8 +6,8 @@
 // Merges SessionStart, UserPromptSubmit, PostToolUse and Stop entries into
 // ~/.codex/hooks.json or ~/.claude/settings.json, pointing at this checkout's
 // examples/hooks/opencadre-awareness.mjs. For Claude Code the Stop entry also gets
-// scripts/opencadre-wake.mjs --rewake as an asyncRewake handler, which wakes an idle session
-// when mail arrives. Codex uses an async Stop watcher that queues a turn to its own thread.
+// scripts/opencadre-wake.mjs --rewake as an asyncRewake handler, meant to wake an idle
+// session when mail arrives (not verified yet). Codex uses an async Stop watcher that queues a turn to its own thread.
 // Usage limits are reported by scripts/opencadre-usage.mjs:
 // a Codex Stop handler, or Claude Code's statusLine when the user has none. Safe to re-run: existing OpenCadre entries are
 // refreshed in place, unrelated hooks and settings are never removed or reordered, and the
@@ -58,7 +58,7 @@ if (!changed) {
   console.log(`Installed OpenCadre session hooks in ${plan.file}`);
 }
 if (client === "claude-code") {
-  console.log("Idle wake: the Stop hook starts opencadre-wake.mjs with asyncRewake, so new mail wakes an idle session. No Monitor watcher is needed.");
+  console.log("Mail: arrives when a turn ends. The Stop hook also starts opencadre-wake.mjs with asyncRewake to wake an idle session; that it does is not yet verified.");
 }
 if (client === "codex") console.log("Idle wake: the async Stop hook queues new mail to this Codex thread.");
 if (client === "claude-code") {

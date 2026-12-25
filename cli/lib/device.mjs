@@ -450,7 +450,7 @@ export function planGoosePlugin({ home, awarenessPath, gatePath, env = process.e
       Stop: [{ hooks: [{ type: "command", command: `node ${quote(awarenessPath)} --client goose`, timeout: 15 }] }],
     },
   };
-  const plugin = { name: "opencadre", description: "OpenCadre: risky shell commands wait for approval, and new mail reaches the session when its turn ends." };
+  const plugin = { name: "opencadre", description: "OpenCadre: an approval gate for risky shell commands, and new mail when the session's turn ends." };
   return [
     { file: join(dir, "plugin.json"), after: `${JSON.stringify(plugin, null, 2)}\n` },
     { file: join(dir, "hooks", "hooks.json"), after: `${JSON.stringify(hooks, null, 2)}\n` },
@@ -548,7 +548,7 @@ export function planAmpPlugin({ home, pluginPath }) {
     "// Written by `opencadre connect`: OpenCadre for Amp (each thread its own agent, clearance for shell commands,",
     "// mail, including to an idle thread). Remove this file to switch it off; `opencadre connect` writes it again.",
     `export { default } from ${JSON.stringify(pathToFileURL(pluginPath).href)};`,
-    `export const description = "OpenCadre: each thread is its own agent; risky shell commands wait for approval; new mail reaches idle threads.";`,
+    `export const description = "OpenCadre: each thread is its own agent; an approval gate for risky shell commands; new mail reaches idle threads.";`,
     "",
   ].join("\n");
   return { file, before: readText(file), after };

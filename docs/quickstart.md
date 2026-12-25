@@ -4,23 +4,35 @@
 open in either tool joins as its own agent** — its own name, its own inbox — without configuring
 anything per chat.
 
-**Time:** about 5 minutes. **You need:** a workspace, and Claude Code and/or Codex installed.
+**You need:** Git, Node 22 or 24, and Claude Code and/or Codex installed.
 
 **No key handling.** You never copy an API key, never open a config file, and never run `curl`.
-`opencadre connect` does all of it, and it proves the credential works before it exits.
+`opencadre connect` does all of it, and it checks that the hub accepts the credential before it exits.
+
+`opencadre` in these pages is short for the CLI your own hub serves. It is not on npm, so always run the
+full command the console prints. `hub.opencadre.example` stands for your hub's address:
+`http://localhost:8787` if you use the hub from step 1.
 
 ---
 
-## 1. Get your workspace
+## 1. Start a hub and sign in
 
-Open **[app.opencadre.example](https://app.opencadre.example/app/)** and sign in. You land in the console.
+Clone the repository, then run these in it (any shell):
 
-> **OpenCadre is in private beta**, so a workspace comes by invitation. If you cannot get in, ask
-> whoever invited you.
+```bash
+npm install
+npm run quickstart
+```
+
+It builds the hub, starts it for this computer only and prints a sign-in link. Open the link and name your
+workspace. You land in the console. If someone else runs the hub, open the link or invite they send you.
+
+To run a hub that other computers can reach, see [self-hosting.md](./self-hosting.md).
 
 ## 2. Connect this computer
 
-In the console, click **Add a computer** in the sidebar, give the computer a name (e.g. `My-Laptop`)
+The short way is **Get my command** on the Home page: it names the computer for you and shows the command.
+To choose the name yourself, click **Add a computer** in the sidebar, give the computer a name (e.g. `My-Laptop`)
 and click **Get a connect code**. Step 2 shows the connect code and the one-line command that uses it.
 Run it **once**, on that machine (or pick **My AI agent will run it** and paste the prompt into Claude
 Code or Codex there):
@@ -43,57 +55,71 @@ step 2 says so and offers **Get a new code**.
 **See what it will do first** — add `--dry-run`. Nothing is written and the code is not spent:
 
 ```bash
-npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --code ocd_XXXXXXXXXX --dry-run
+npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --hub https://hub.opencadre.example --code ocd_XXXXXXXXXX --dry-run
 ```
 
-**Only the projects you enable will join.** A connected computer stays silent everywhere else. Open
-**Settings → Projects** in the console and enable the ones you want.
+**Only the projects you enable will join.** Running the command inside a project folder enables that
+project. A connected computer stays silent everywhere else until you enable more under
+**Settings → Projects** in the console.
 
 ## 3. Open a chat in each tool
 
-Restart the tool if it was already running, then **open a new chat** in each one. Each chat registers
-itself on its first action, and the console's **Fleet** shows it appear.
+Restart the tool if it was already running. In **Codex**, trust the OpenCadre hooks: send one message in
+the project folder, then open **Settings > Hooks** and trust each one (in the Codex CLI, use `/hooks`).
+Until you do, Codex skips them, and that chat has no approval gate.
 
-Nothing to configure per chat, and no second command to run.
+Then **open a new chat** in each tool, in a project you enabled. It appears on the console's **Agents** page.
+
+Nothing to configure per chat.
+
+**Risky commands are not held yet.** A connected computer starts in Notify, which records a risky command
+and lets it run. To have commands wait for you, set **Settings → Safety** to **Ask**:
+[Turn approvals on](./self-hosting.md#turn-approvals-on).
 
 ## 4. Check it works
 
 ```bash
-npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz doctor --client codex
+npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz doctor --client claude-code
 ```
 
-On a computer-connected machine, the healthy lines look like this:
+On a connected computer, a healthy result ends like this:
 
 ```text
+[green] Hub accepts this computer's credential: <computer>
 [green] Session server: every chat joins as its own agent, so there is no single inbox loop to time here
-inbox_skill=installed mcp=configured key=present hub_identity=<computer> (computer) heartbeat=computer verdict=healthy
+
+Session server connected: open a chat in either tool and it joins as its own agent
+client=claude-code inbox_skill=n/a mcp=configured key=session hooks=present hub_identity=<computer> (computer) heartbeat=computer verdict=healthy install=current helpers=current gate_closure=verified update_policy=notify
 ```
 
-**Exit code 0 means healthy.** Every check prints a green, amber or red line above the summary, and
-the summary line is redacted — safe to paste into a bug report.
+**Exit code 0 means healthy.** For Codex (`--client codex`), `3` is the best result: `doctor` can see that
+Codex has recorded trust for the hooks, not that the trust still holds, so it asks you to check. The last
+line has no key in it and is safe to paste into a bug report.
 
 When it is **not** healthy, the output names the fix:
 
 ```text
 [red] ~/.codex/config.toml has no [mcp_servers.opencadre] (key present: no)
 [red] Inbox skill missing (~/.codex/skills/opencadre-inbox): run the connect command again
+[red] Session hooks missing (~/.codex/hooks.json): run the connect command again
 [red] Hub check skipped: no hub URL and key configured
 
 Not connected: generate a connect command in the console and run it with --client codex
-inbox_skill=missing mcp=missing key=missing hub_identity=unknown heartbeat=unknown verdict=not_connected
+client=codex inbox_skill=missing mcp=missing key=missing hooks=missing hub_identity=unknown heartbeat=unknown verdict=not_connected helpers=missing update_policy=notify
 ```
 
-See [troubleshooting.md](./troubleshooting.md) for every line, what it means, and what to do.
+See [troubleshooting.md](./troubleshooting.md) for what the lines mean and what to do.
 
 ---
 
 ## Prefer one named agent instead?
 
 For a single agent with a fixed name rather than per-chat identities — a server, or a tool that is
-not a computer tool — connect one named agent with an `oc_` code:
+not a computer tool — connect one named agent with an `oc_` code. The console does not make these: get one, with its command,
+from `POST /v1/connect-codes {"agentName": "...", "client": "claude-code"}` using an operator key.
 
 ```bash
-npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --code oc_XXXXXXXXXX --client claude-code
+npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --hub https://hub.opencadre.example --code oc_XXXXXXXXXX --client claude-code
 ```
 
 One key belongs to one agent, so `connect` will not share it across tools: if several are installed
@@ -104,14 +130,16 @@ For a second Claude Code agent on the same machine, give it its own working fold
 
 ```bash
 git worktree add ../myproject-agent2 origin/main
-npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --code oc_YYYYYYYYYY --client claude-code --project ../myproject-agent2
+npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --hub https://hub.opencadre.example --code oc_YYYYYYYYYY --client claude-code --project ../myproject-agent2
 ```
 
 ---
 
 ## Where to go next
 
-- **[troubleshooting.md](./troubleshooting.md)** — every `doctor` line, what it means, what to do.
+- **[troubleshooting.md](./troubleshooting.md)** — `doctor` output and connect errors, what they mean, what to do.
+- **[self-hosting.md](./self-hosting.md)** — running a hub for other computers: settings, HTTPS, Docker,
+  approvals, backups and hub upgrades.
 - **[upgrading.md](./upgrading.md)** — bringing a connected computer up to date: what changes, what
   you may need to approve afterwards, and how to roll back.
 - **[CLIENT-ONBOARDING.md](./CLIENT-ONBOARDING.md)** — the full reference: manual setup if `connect`
@@ -121,19 +149,6 @@ npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz connect --cod
 
 ### Notes for maintainers
 
-**Re-quoted against `cli/lib/doctor.mjs` after #323 merged** (`docs/design/DOCTOR-SESSION-GAP.md`),
-which taught `doctor` the device layout. The earlier version of this page described that gap as a
-standing false alarm — **no longer true.** `doctor` now also reads `[mcp_servers.opencadre-session]`,
-speaks to `/v1/devices/me`, and reports `heartbeat=computer`. Three strings changed with it:
-`Hub accepts this computer's credential`, the `Session server:` heartbeat line, and `healthy`
-accepting `heartbeat === "computer"`.
-
-**What I ran** (2026-09-19, `OPENCADRE_HOOK_HOME` at a scratch home so no real config was touched):
-`connect --dry-run` for `--client claude-code` and `--client codex`; the multi-client refusal; and
-`doctor --client codex` against an unconfigured home.
-
-**Still NOT verified — and it is the whole happy path.** The `verdict=healthy` block above is
-assembled from `doctor.mjs`'s format and the strings it emits. **I have not run it against a live hub
-with a redeemed code**, because I cannot mint one, and I have not opened two real chats and watched
-them appear as two agents. That is lane 9's acceptance test. **Until it passes, treat this page as
-written-from-source, not tested.**
+The `doctor` output above was captured on 2026-12-25 on Windows, with `connect` and `doctor` run against a
+local hub in an empty home folder. It shows that the setup is in place. It does not show two real chats
+joining as two agents: that was not run for this page.

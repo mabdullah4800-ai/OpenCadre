@@ -715,6 +715,8 @@ describe("opencadre connect --code ocd_ (connect a machine: every session gets i
       expect(report).toContain("Claude Code: next-turn mail was measured on a local hub.");
       expect(report).toContain("Idle wake in an interactive terminal and the current desktop app is not yet verified.");
       expect(report).toContain("The Stop hook installs opencadre-wake.mjs with asyncRewake");
+      // Notify, the default, holds nothing, so the report must not say a command waits.
+      expect(report).toContain("Approvals: in Notify, the default, a risky command is recorded and runs.");
     }
     // Correcting the promise must not disable the installed watcher or alter its timeout.
     const hooks = readJson(path.join(home, ".claude", "settings.json")).hooks;
