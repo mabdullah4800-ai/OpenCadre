@@ -50,7 +50,7 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { CLIENTS, claudeExecutable, detectClients, findOnPath, hasConfigWriter, planClientConfig, readExistingServer } from "../lib/clients.mjs";
 import { planInboxSetup, planInboxSkill, planSessionInboxSetup, planSessionInboxSkill, copyToClipboardHint } from "../lib/codex-app.mjs";
-import { fetchCliManifest, runDoctor, updateCheck } from "../lib/doctor.mjs";
+import { DEFAULT_HUB, fetchCliManifest, runDoctor, updateCheck } from "../lib/doctor.mjs";
 import { writeWithBackup } from "../lib/files.mjs";
 import { HELPERS, readInstallManifest } from "../lib/helpers.mjs";
 import { applyInstall, cliBuild, driftLine, installHelpers, installState, liveConsumers, planUpgrade, redactSecrets } from "../lib/generations.mjs";
@@ -65,7 +65,6 @@ import {
 import { hubCall, projectHeaders, projectIdentity, resolveHub, runSessionCommand, SESSION_COMMANDS, SESSION_USAGE, syncProjectAllowlist } from "../lib/session.mjs";
 
 const USAGE = `usage: opencadre connect --code oc_XXXXXXXXXX [--hub URL] [--client auto|${CLIENTS.join("|")}] [--project DIR] [--replace] [--dry-run] [--verbose]\n       opencadre connect --code ocd_XXXXXXXXXX [--hub URL] [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]\n       opencadre connect [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]   (re-run setup on a connected computer)\n       opencadre connect --upgrade [--hub URL] [--force] [--dry-run] [--offline] [--verbose]   (install this CLI's helpers, verified against the hub, and bring every connected tool's OpenCadre config current)\n       opencadre doctor --client <tool> [--home DIR]   (one tool: reports the launch gate's capabilities)\n       opencadre update [--status | --check [--hub URL] | --policy notify|off] [--home DIR]   (this computer's update policy, and a manual check against the hub)\n       ${SESSION_USAGE}`;
-const DEFAULT_HUB = "https://hub.opencadre.example";
 const LABELS = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", cursor: "Cursor", antigravity: "Antigravity", gemini: "Gemini CLI", grok: "Grok Build", opencode: "OpenCode", qwen: "Qwen Code", amp: "Amp", kilo: "Kilo Code", cline: "Cline", devin: "Devin", droid: "Factory Droid", crush: "Crush", vibe: "Mistral Vibe", goose: "Goose", copilot: "Copilot CLI", windsurf: "Windsurf", reasonix: "Reasonix" };
 // Overridable so tests can exercise a hub that never answers without waiting 30 s.
 const TIMEOUT_MS = Number(process.env.OPENCADRE_CONNECT_TIMEOUT_MS) || 30_000;

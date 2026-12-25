@@ -162,9 +162,6 @@ export function tarEntry(tgz: Buffer, wanted: string): Buffer | null {
  * not a query, so a tool that strips queries cannot turn it back into the bare URL npx has cached. */
 export const cliAliasUrl = (hubUrl: string, stamp: string) => `${hubUrl}/cli/${stamp}/opencadre-cli.tgz`;
 
-/** The hub's public origin, no trailing slash: what every printed command is built from. */
-export const publicHubUrl = () => (process.env.OPENCADRE_PUBLIC_HUB_URL || "https://hub.opencadre.example").replace(/\/+$/, "");
-
 /** GET /cli/manifest.json's answer: the package's build.json, plus the tarball's digest and address and the one upgrade
  * command, all from one snapshot. 503 while no package is built, or when the package predates build.json. `compat` is
  * ADDITIVE (PLAN-PR-E addendum §1.2): present only when the package carries a valid compat-policy.json, so a package

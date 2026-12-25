@@ -18,7 +18,7 @@ import { isDroppedFromChild, isolatedCliEnv } from "./helpers/isolated-cli-env.j
 import { planSessionHooks } from "../cli/lib/session-hooks.mjs";
 import { planCodexSessionServer, planSessionServer } from "../cli/lib/device.mjs";
 import { applyReconcile, planReconcile } from "../cli/lib/reconcile.mjs";
-import { runDoctor } from "../cli/lib/doctor.mjs";
+import { DEFAULT_HUB, runDoctor } from "../cli/lib/doctor.mjs";
 
 vi.setConfig({ testTimeout: 90_000 });
 // The writers resolve Codex's folder through CODEX_HOME; a value inherited from the machine would point them at a real
@@ -458,11 +458,11 @@ describe("doctor's gate_outdated advice is ONE stamped command", () => {
   it("prints the hub's stamped connect --upgrade, not 'run the connect command again'", async () => {
     const home = tmpDir("oc-reconcile-doctor-");
     connectedClaudePreF8(home);
-    stubFetch(manifest("https://hub.opencadre.example"));
+    stubFetch(manifest(DEFAULT_HUB));
     const r = await runDoctor({ client: "claude-code", home });
     const text = r.lines.join("\n");
     expect(text).toMatch(/gate_matcher=outdated/);
-    expect(text).toContain(`run \`npx -y https://hub.opencadre.example/cli/${stamp}/opencadre-cli.tgz connect --upgrade\` (it brings the helpers and this matcher current)`);
+    expect(text).toContain(`run \`npx -y http://localhost:8787/cli/${stamp}/opencadre-cli.tgz connect --upgrade\` (it brings the helpers and this matcher current)`);
     expect(text).not.toMatch(/does not cover[^\n]*run the connect command again/);
     expect(r.healthy).toBe(false);
   });

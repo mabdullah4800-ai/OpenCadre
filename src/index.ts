@@ -29,6 +29,8 @@ import { privateWebhooksRequested } from "./webhook-guard.js";
 import { reportCliProvenanceAtStartup } from "./cli-provenance-guard.js";
 import { db } from "./db.js";
 import { projectIsolationPreflight } from "./project-preflight.js";
+import { noteListeningAddress, publicAddressProblem } from "./public-url.js";
+import { supabaseAuthConfig } from "./supabase-auth.js";
 
 // MCP endpoint is handled outside Express's own body parser (it needs the
 // raw stream + its own JSON parsing per the SDK's transport), so it's wired
@@ -70,14 +72,20 @@ setInterval(() => {
 wss.on("connection", (ws, req) => acceptLiveConnection(ws, req));
 
 const PORT = Number(process.env.PORT || 8787);
+// Unset: every address, as Node does by default.
+const HOST = process.env.OPENCADRE_HOST?.trim() || undefined;
 const SWEEP_INTERVAL_MS = 60_000;
-server.listen(PORT, () => {
+server.listen(PORT, HOST, () => {
+  const address = server.address();
+  noteListeningAddress(address);
   if (privateWebhooksRequested()) {
     log.error(process.env.NODE_ENV === "production"
       ? "OPENCADRE_WEBHOOK_ALLOW_PRIVATE is set in production and is being ignored; remove it"
       : "OPENCADRE_WEBHOOK_ALLOW_PRIVATE is set: webhook SSRF protection is off (local development only)");
   }
-  log.info("opencadre listening", { port: PORT, rest: "/v1", mcp: "/mcp", live: "/live", version: process.env.OPENCADRE_VERSION ?? null });
+  log.info("opencadre listening", { port: address && typeof address === "object" ? address.port : PORT, ...(HOST ? { host: HOST } : {}), rest: "/v1", mcp: "/mcp", live: "/live", version: process.env.OPENCADRE_VERSION ?? null });
+  const addressProblem = publicAddressProblem(supabaseAuthConfig() !== null);
+  if (addressProblem) log.warn(addressProblem);
   // OPENCADRE_REQUIRE_CLI_PROVENANCE=1: name the reason /health will refuse, every boot (src/cli-provenance-guard.ts).
   reportCliProvenanceAtStartup();
   log.info("transactional email", { provider: emailSender().describe() });

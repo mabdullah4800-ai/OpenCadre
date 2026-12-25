@@ -80,14 +80,14 @@ describe("resolveHub", () => {
     expect(resolveHub({ client: "codex", home, env: noEnv })).toEqual({ base: "http://codex", key: "agt_codex", source: "codex", headers: {} });
   });
 
-  it("reads Antigravity's mcp_config.json (serverUrl or url), defaulting to the public hub", () => {
+  it("reads Antigravity's mcp_config.json (serverUrl or url), defaulting to a hub on this computer", () => {
     const home = tempHome();
     writeAntigravity(home, { serverUrl: "http://ag/mcp", headers: { Authorization: "Bearer agt_ag" } });
     expect(resolveHub({ client: "antigravity", home, env: noEnv })).toEqual({ base: "http://ag", key: "agt_ag", source: "antigravity", headers: {} });
 
     const cfgHome = tempHome();
     writeAntigravity(cfgHome, { headers: { authorization: "Bearer agt_cfg" } }, "config");
-    expect(resolveHub({ client: "antigravity", home: cfgHome, env: noEnv })).toEqual({ base: "https://hub.opencadre.example", key: "agt_cfg", source: "antigravity", headers: {} });
+    expect(resolveHub({ client: "antigravity", home: cfgHome, env: noEnv })).toEqual({ base: "http://localhost:8787", key: "agt_cfg", source: "antigravity", headers: {} });
   });
 
   it("with no client, keeps the legacy order: env, then Antigravity", () => {
@@ -120,8 +120,8 @@ describe("resolveHub", () => {
     expect(resolveHub({ client: "antigravity", home: claudeOnly, env: noEnv })).toEqual({});
   });
 
-  it("a key without a URL targets the public hub once no config matches", () => {
-    expect(resolveHub({ client: "claude-code", home: tempHome(), env: { OPENCADRE_KEY: "agt_env" } })).toEqual({ base: "https://hub.opencadre.example", key: "agt_env", source: "env", headers: {} });
+  it("a key without a URL targets a hub on this computer once no config matches", () => {
+    expect(resolveHub({ client: "claude-code", home: tempHome(), env: { OPENCADRE_KEY: "agt_env" } })).toEqual({ base: "http://localhost:8787", key: "agt_env", source: "env", headers: {} });
   });
 
   // The doctor's per-client rows are a SECOND table over the same clients, so they can drift from
