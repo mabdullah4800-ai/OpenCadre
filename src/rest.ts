@@ -17,8 +17,9 @@ import {
 } from "./service.js";
 import {
   checkDeviceSession, ADOPT_LIVE_HEADER, CHAT_PROVEN_HEADER, CLIENT_HEADER, createDevice, describeComputer, deviceAuthError, DeviceError, deviceRefusalResponse, enableCurrentProject, listDeviceProjects, HOST_SESSION_HEADER,
-  isDeviceCredential, isQuietLegacyRefusal, leaveDeviceSession, listDevices as listOrgDevices, listSessions, looksLikeDeviceCode, PROJECT_HEADER, PROJECT_NAME_HEADER,
+  isDeviceCredential, isQuietLegacyRefusal, leaveDeviceSession, listDevices as listOrgDevices, listSessions, looksLikeDeviceCode, policyScopeWithoutSession, PROJECT_HEADER, PROJECT_NAME_HEADER,
   recordDeviceConnectorReport, recordDeviceTools, redeemDeviceCode, nameSession, keepSessionName, ProfileNameError, SessionNameRefusal, RESOLVE_ONLY_HEADER, revokeDevice, SESSION_HEADER,
+  type DeviceAuthFailure,
 } from "./devices.js";
 import { listProjects, PROJECT_KEY_ERROR, ProjectError, setProjectEnabled } from "./projects.js";
 import type { AuthedAgent } from "./auth.js";
@@ -204,7 +205,8 @@ function requireAgentAuth(req: AuthedRequest, res: Response, next: NextFunction)
         return res.json({ policy: { project: normalizeProject(req.query.project) ?? "", mode: "off", source: "default", updatedBy: null, updatedAt: null } });
       }
       const refused = deviceRefusalResponse(checked);
-      return res.status(refused.status).json(refused.body);
+      const answer = req.method === "GET" && req.path === "/v1/clearance-policy" ? policyRefusal(req, checked.reason, refused) : refused;
+      return res.status(answer.status).json(answer.body);
     }
     req.deviceId = checked.auth.deviceId;
     return admitAgent(req, res, next, checked.auth);
@@ -2300,18 +2302,32 @@ const PROJECT_ERROR = "project must be a git remote such as github.com/owner/rep
 /** The clearance policy key of a project key: its normalized remote, or "" (the workspace default) for a key with no remote. */
 const policyKeyOf = (projectKey: string) => (projectKey.includes("/") && !/^local:/i.test(projectKey) ? normalizeProject(projectKey) ?? "" : "");
 
+/** With project isolation on, an agent reads the policy of its own project, not whatever ?project= names: the named project
+ * when it is one of the agent's own, else its home project (PROJECT_ISOLATION.md §5). */
+function ownPolicyProject(requested: string, projectKeys: string[]): string {
+  const own = projectKeys.map(policyKeyOf);
+  return own.includes(requested) ? requested : own[0] ?? "";
+}
+
+/** How a policy read from a device chat with no session is refused. There is nobody to act as, but the workspace's mode
+ * still binds the command, so the refusal also carries `policy`: the one the chat's own agent would read, without who set
+ * it. Its status and error stay, so a gate that does not look for `policy` behaves as before. A lapsed workspace answers
+ * with the bill instead (402), on which a gate stands aside, as it does for a chat that has a session. */
+function policyRefusal(req: Request, reason: DeviceAuthFailure, refused: ReturnType<typeof deviceRefusalResponse>): { status: number; body: object } {
+  const requested = normalizeProject(req.query.project);
+  const scope = requested === null ? null : policyScopeWithoutSession(bearer(req), req.headers, reason);
+  if (requested === null || !scope) return refused;
+  if (scope.lapsed) return scope.lapsed;
+  const { project, mode, source } = getClearancePolicy(scope.orgId, projectIsolationEnabled(scope.orgId) ? ownPolicyProject(requested, [scope.home]) : requested);
+  return { status: refused.status, body: { ...refused.body, policy: { project, mode, source } } };
+}
+
 app.get("/v1/clearance-policy", requireAgentAuth, (req: AuthedRequest, res) => {
   const requested = normalizeProject(req.query.project);
   if (requested === null) return res.status(400).json({ error: PROJECT_ERROR });
-  // With project isolation on, an agent reads the policy of its own project, not whatever ?project= names: the named project
-  // when it is one of the agent's own, else its home project (PROJECT_ISOLATION.md §5). Workspace-wide callers read any.
-  let project = requested;
-  const caller = { orgId: req.orgId!, agentId: req.agentId! };
-  const visible = visibleOf(caller);
-  if (projectIsolationEnabled(req.orgId!) && !visible.all) {
-    const own = visible.keys.map(policyKeyOf);
-    project = own.includes(requested) ? requested : own[0] ?? "";
-  }
+  // Workspace-wide callers read any project's policy.
+  const visible = visibleOf({ orgId: req.orgId!, agentId: req.agentId! });
+  const project = projectIsolationEnabled(req.orgId!) && !visible.all ? ownPolicyProject(requested, visible.keys) : requested;
   res.json({ policy: getClearancePolicy(req.orgId!, project) });
 });
 

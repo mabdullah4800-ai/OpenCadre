@@ -15,7 +15,8 @@
 // loosen it. Under a hub policy the built-in rules, the default allowlist and deny-on-timeout /
 // deny-if-unreachable apply regardless of local overrides. The last mode read is cached in
 // ~/.opencadre/clearance-policy-cache.json; when the hub can't be reached the cached mode is
-// enforced (strict or ask then deny). A malformed policy response denies the command.
+// enforced (strict or ask then deny). A malformed policy response denies the command. A chat the hub has no session for
+// is told the mode beside that refusal, so it follows the workspace too: ask and strict deny, notify runs it unrecorded.
 //
 // Config (composeGateConfig in scripts/opencadre-config.mjs has the full precedence): the trusted layers merge in this
 // order (later wins; allow/rules lists are combined): built-in defaults < ~/.opencadre/approval-gate.json < file at
@@ -1774,6 +1775,8 @@ let policyRead = false;
 const OPEN_SEAT_WHEN_RISKY = gateClient === "copilot" || gateClient === "windsurf"
   || (!REPORT && gateClient === "codex" && typeof gateSessionId === "string" && gateSessionId.trim() !== "" && stampActive({ client: "codex" }));
 let seatOpened = false;
+/** The mode the hub named before a seat was opened: if the request as that seat then fails, this is the last mode read. */
+let modeHeard = null;
 
 function projectKey() {
   try {
@@ -1799,7 +1802,7 @@ async function hubMode() {
   if (!base || !key) return "off";
   const project = projectOf();
   const cacheKey = `${base} ${project}`;
-  const cached = () => (MODES.includes(readCache()[cacheKey]?.mode) ? readCache()[cacheKey].mode : "off");
+  const cached = () => modeHeard ?? (MODES.includes(readCache()[cacheKey]?.mode) ? readCache()[cacheKey].mode : "off");
   const deviceCacheKey = `${cacheKey} ${hub.headers?.[PROJECT_HEADER] ?? ""}`;
   let res;
   try {
@@ -1833,25 +1836,30 @@ async function hubMode() {
   // A rejected key won't heal on retry, and rotating a key is how an operator cuts an agent off:
   // fail closed and say why, rather than quietly falling back to the cache.
   // Resolve-only (Claude Code and Codex hooks; OpenCode creates its chat session above): this chat has no session on the hub yet, so there is no identity to act
-  // as. That's "no hub for this chat", like an unconfigured one, not a rejected key: the last known policy still applies,
-  // and an ask or strict clearance below fails closed under onHubUnreachable.
-  if (res.status === 401 && hub.source === "device") {
+  // as. That's not a rejected key: the hub names the mode beside that answer (`policy`), and an ask or strict clearance
+  // below fails closed, since the hub takes no approval request from a chat it does not know. A hub from before it named
+  // one leaves the last mode read. The hub names it the same way when a chat could be more than one live session (409),
+  // and when there is no room for another (429 at the computer's limit, 402 at the plan's).
+  let unseated = null;
+  if (!res.ok && hub.source === "device") {
     const said = await res.clone().json().catch(() => ({}));
-    if (said?.error === NO_SESSION_ERROR) {
+    if (said?.policy !== undefined) unseated = said;
+    if (res.status === 401 && said?.error === NO_SESSION_ERROR) {
       if (OPEN_SEAT_WHEN_RISKY && !seatOpened && plan("ask", HUB_KNOBS).action !== "pass") {
         seatOpened = true;
         const opened = resolveHub({ client: gateClient, cwd, sessionId: gateSessionId, create: true });
         if (opened.key && opened.headers) {
           delete headers[RESOLVE_ONLY_HEADER];
           Object.assign(headers, opened.headers);
+          if (MODES.includes(unseated?.policy?.mode)) modeHeard = unseated.policy.mode;
           return hubMode();
         }
       }
       noSession = true;
-      return cached();
+      if (!unseated) return cached();
     }
   }
-  if (REPORT && !res.ok) return cached();
+  if (REPORT && !res.ok && !unseated) return cached();
   // Billing lapsed: pass the command through, exactly as if OpenCadre were not configured (#416 §8
   // item 6). This has to come BEFORE the cached-policy fallback below, because that fallback treats a
   // non-401/403 failure as "the hub is unreachable" and applies the last known mode -- so on a machine
@@ -1861,13 +1869,13 @@ async function hubMode() {
     const said = await res.clone().json().catch(() => ({}));
     if (isBillingReadOnly(res.status, said)) passThrough();
   }
-  if (res.status === 401 || res.status === 403) {
+  if (!unseated && (res.status === 401 || res.status === 403)) {
     emit("deny", `OpenCadre approval gate: the hub rejected this agent's key (HTTP ${res.status}), so this command is blocked (fail closed). Reconnect with \`opencadre connect\`, or ask the user before trying another way.`);
   }
-  if (!res.ok) return cached();
+  if (!res.ok && !unseated) return cached();
   let mode;
   try {
-    mode = (await res.json())?.policy?.mode;
+    mode = (unseated ?? await res.json())?.policy?.mode;
   } catch {
     mode = undefined;
   }
@@ -1881,7 +1889,7 @@ async function hubMode() {
   } catch {
     // The cache only matters while the hub is unreachable; a read-only home still gets the fresh mode.
   }
-  policyRead = true;
+  policyRead = !unseated;
   return mode;
 }
 

@@ -276,10 +276,12 @@ What's built and running on `main`:
   release/complete lifecycle.
 - **Approval gate**: four modes (Off, Notify, Ask, Strict), set per workspace or project, with
   allowlists and time-boxed grants. In Ask and Strict it fails closed: with no decision, the command is
-  denied. The gate reads the mode from the hub when an agent attempts a risky command. If the hub is
-  unreachable, or the chat has no OpenCadre session (a Grok subagent, for example), it uses the last mode
-  this computer read for that project: Ask or Strict denies the command, Notify lets it run. A computer that has never read one follows its own setting, Notify by
-  default. A computer's own settings can loosen the denials, unless the workspace policy is Ask or Strict.
+  denied. The gate reads the mode from the hub when an agent attempts a risky command. If the hub
+  cannot be reached or fails to answer, it uses the last mode this computer read for that project: Ask or
+  Strict denies the command, Notify lets it run. A computer that has never read one follows its own setting, Notify by default. A chat
+  the hub has no session for (a Grok subagent, for example) follows the workspace's mode too, but cannot ask
+  for approval: Ask and Strict deny its risky commands, and Notify runs them without a record.
+  A computer's own settings can loosen the denials, unless the workspace policy is Ask or Strict.
 - **Event timeline**: typed events for state changes. Each stores a sha256 hash of itself and
   of the event before it, per workspace, so a later edit can be detected. Nothing in the console,
   API or CLI runs that check yet. Long-poll `events/wait`, per-agent delivery
