@@ -37,6 +37,9 @@ is.
 | `ask` | Waits for approve/deny; `onTimeout` and `onHubUnreachable` choose `deny` (default) or `allow` (no opinion, see below) | Until decided or `waitSeconds` |
 | `strict` | Like `ask`, but always fails closed, and branch exemptions and the default allowlist are ignored (your own `allow` list still applies) | Until decided |
 
+One exception to "Never": if the gate itself fails on a command that is risky, or that it cannot read, it blocks that
+command in every mode.
+
 ## Settings
 
 | Key | Default | Meaning |
@@ -45,12 +48,12 @@ is.
 | `approver` | none | Optional **agent name** to ping. The name must be one an agent in your workspace actually holds — a name from someone else's setup, or one left over from an agent you removed, will not resolve, and the gate will fall back to the workspace's operators and tell you so. Left unset, requests go to the operators directly. Env `OPENCADRE_APPROVER`. |
 | `waitSeconds` | `540` | How long `ask`/`strict` waits. Keep it below the hook `timeout`. A dropped connection or a 5xx while waiting (a hub deploy) is retried every second until then; only a real decision, a 4xx or the deadline ends the wait. |
 | `onTimeout` / `onHubUnreachable` | `deny` | `ask` mode only: `deny` or `allow`. **`allow` is not an OpenCadre approval**: the gate says nothing, so the command falls back to your tool's own permission settings (which may ask you, or may let it run if the tool is set to auto-approve), and the hub records a `clearance.policy_pass`. It is unsupported for verified person clearance, and the gate warns on stderr while it is set. `onHubUnreachable` covers only a hub that cannot be reached at all; a hub that answers but refuses the request, or a chat with no session yet, is an error and always blocks. `strict` ignores both. |
-| `useDefaultRules` | `true` | Built-in rules: `rm-rf`, `force-push`, `git-reset-hard`, `git-clean`, `sql-drop`, `terraform`, `kubectl-delete`, `publish`, `docker-prune`, `prod-env-write`, `secret-file-write`, `agent-config-write`, `destructive-migration`. |
+| `useDefaultRules` | `true` | Built-in rules: `rm-rf`, `force-push`, `remote-branch-delete`, `git-reset-hard`, `git-clean`, `find-delete`, `sql-drop`, `terraform`, `kubectl-delete`, `s3-recursive-delete`, `publish`, `docker-prune` (`docker compose down -v` included), `prod-env-write`, `secret-file-write`, `agent-config-write`, `destructive-migration`. |
 | `disabledCategories` | `[]` | Turn off individual built-in rules, e.g. `["docker-prune"]`. |
 | `rules` | `[]` | Your own rules: `{ "category", "pattern" (regex), "risk" }`. |
-| `useDefaultAllowlist` | `true` | Deleting only build/cache dirs (`node_modules`, `dist`, `build`, `.next`, `coverage`, …) never triggers. |
+| `useDefaultAllowlist` | `true` | Deleting only build/cache dirs (`node_modules`, `dist`, `build`, `.next`, `coverage`, …) with `rm`, `Remove-Item` or cmd's own delete commands never triggers. |
 | `allow` | `[]` | Your own regexes for commands that should never trigger. |
-| `protectedBranches` | `main, master, production, prod, release` | `force-push`, `git-reset-hard` and `git-clean` only trigger on these branches, or when the command names one. |
+| `protectedBranches` | `main, master, production, prod, release` | `force-push`, `git-reset-hard` and `git-clean` only trigger on these branches, when the command names one, when it runs in another repository (`cd dir`, `git -C dir`, `--git-dir`, `--work-tree`; a folder the gate cannot work out, like `cd "$dir"`, counts as one, and so does a git command run through `ssh`, `docker` or `kubectl`), or when it pushes every branch (`--all`, `--mirror`, `:`). `remote-branch-delete` only triggers when it names one of these branches, or a branch the gate cannot read (`"$branch"`). |
 
 ### Config layers
 
@@ -88,9 +91,16 @@ command writes to a file that reprograms an agent's own future behavior:
 `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `.cursor/mcp.json`,
 `.claude/settings.json`/`settings.local.json`, or one of this project's own
 installed hook scripts (`opencadre-*.mjs`, `pure-ack.mjs`, wherever they're
-installed under `.opencadre/bin/` or `examples/hooks/`). It matches a write
-(`>`/`>>`, `cp`/`mv`/`tee`, `sed -i`, `scp`/`rsync`) naming one of those files,
-not a plain read (`cat CLAUDE.md`) or a history lookup (`git log -- CLAUDE.md`).
+installed under `.opencadre/bin/` or `examples/hooks/`). It also covers the
+gate's own settings (`.opencadre/approval-gate.json`) and each client's hook
+file, such as `.codex/hooks.json`, `.codex/config.toml` and `.cursor/hooks.json`;
+deleting one of those counts too. It matches a write (`>`/`>>`,
+`cp`/`mv`/`tee`, `sed -i`, `scp`/`rsync`, or PowerShell's `Set-Content`,
+`Copy-Item` and similar) naming one of those files. `cp` and `mv` count in both
+directions for the files in the first list, so a backup made with them asks too;
+for the rest only the destination of a copy counts. It does not match a plain read
+(`cat CLAUDE.md`) or a history lookup (`git log -- CLAUDE.md`). A script that
+writes the file itself (`python -c …`) is not recognized.
 
 This hook only ever receives Bash commands (see "Install" above) -- an agent
 that edits these files through a dedicated file-write tool instead of a shell
@@ -182,14 +192,14 @@ a second `Stop` handler to the same group:
 }
 ```
 
-How it works, on every Claude Code surface (CLI, Desktop app, IDE extensions, web):
+How it is meant to work. That it wakes an idle session is not verified yet; mail does arrive at the next turn:
 
 1. Each time a turn ends, Claude Code starts the wake script in the background.
    It long-polls the inbox with `peek=true`, so it never marks mail read and
    costs no tokens while waiting.
 2. Real mail (never low priority or pure acknowledgements) makes it write
    `OPENCADRE WAKE: N new message(s)…` plus previews to stderr and exit 2.
-   Claude Code wakes the idle session with that text as a system reminder.
+   Claude Code should then wake the idle session with that text as a system reminder.
 3. The agent answers, its turn ends, and the next `Stop` starts a fresh watcher.
    A cursor file stops it re-waking for mail it already reported.
 

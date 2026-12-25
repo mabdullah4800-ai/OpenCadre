@@ -9,7 +9,7 @@
 //   2. A named agent (agt_ key) in the client's own MCP config (client may be a list, tried in
 //      order), so a machine running several clients never hands one client another's identity.
 //      With no client, Antigravity's config is read (the wake script's original behaviour). A key
-//      with no URL anywhere targets the public hub.
+//      with no URL anywhere targets a hub on this computer.
 //   3. This computer's credential (~/.opencadre/credentials.json; for Claude Code and Codex, or an
 //      older per-tool entry for that tool), ONLY when the tool session is known (sessionId, else
 //      CLAUDE_CODE_SESSION_ID). `headers` then names the session and its project (the git remote,
@@ -33,7 +33,8 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ampHome, clineDirs, codexHome, copilotHome, COMPUTER_TOOLS, crushHome, vibeHome, devinHome, droidHome, grokHome, kiloHome, parseJsonc, READER_NAMES, readerFor, seatScopeFor, sessionIdSourceFor } from "./opencadre-clients.mjs";
 
-const PUBLIC_HUB = "https://hub.opencadre.example";
+// Where a hub started with no configuration listens (src/public-url.ts).
+const DEFAULT_HUB = "http://localhost:8787";
 
 const readText = (file) => {
   try {
@@ -98,7 +99,7 @@ function claudeCode(home, cwd) {
   return server ? { url: server.url, key: bearer(server.headers.Authorization) } : null;
 }
 
-// Antigravity's mcp_config.json names the endpoint serverUrl (or url); a missing URL means the public hub. Only the
+// Antigravity's mcp_config.json names the endpoint serverUrl (or url); a missing URL means a hub on this computer. Only the
 // documented file (~/.gemini/config): agy 1.2.9 does not read the legacy ~/.gemini/antigravity/mcp_config.json
 // (measured: `agy mcp list` shows nothing from it, and a server listed only there never starts), so a named agent
 // found only there is one Antigravity never loads, and must not make the session server stand down (review of
@@ -107,7 +108,7 @@ function antigravity(home) {
   for (const sub of [join(".gemini", "config", "mcp_config.json")]) {
     const s = readJson(join(home, sub))?.mcpServers?.opencadre;
     const key = bearer(s?.headers?.Authorization || s?.headers?.authorization);
-    if (key) return { url: s.serverUrl || s.url || PUBLIC_HUB, key };
+    if (key) return { url: s.serverUrl || s.url || DEFAULT_HUB, key };
   }
   return null;
 }
@@ -292,7 +293,7 @@ export function reasonixPlugin(text, expand) {
     const key = raw.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (whole, name) => expand(name) ?? whole);
     // An unresolved ${VAR} is not a usable key: a half-expanded string must never be sent as one.
     if (/\$\{/.test(key)) continue;
-    return { url: block.match(/^\s*url\s*=\s*["']([^"']+)["']/m)?.[1] || PUBLIC_HUB, key };
+    return { url: block.match(/^\s*url\s*=\s*["']([^"']+)["']/m)?.[1] || DEFAULT_HUB, key };
   }
   return null;
 }
@@ -352,7 +353,7 @@ export function resolveNamedAgent({ client, cwd = process.cwd(), home, env = pro
     const found = READERS[name]?.(dir, cwd);
     if (found?.url && found.key) return hub(found.url, found.key, name);
   }
-  if (env.OPENCADRE_KEY) return hub(PUBLIC_HUB, env.OPENCADRE_KEY, "env");
+  if (env.OPENCADRE_KEY) return hub(DEFAULT_HUB, env.OPENCADRE_KEY, "env");
   return {};
 }
 

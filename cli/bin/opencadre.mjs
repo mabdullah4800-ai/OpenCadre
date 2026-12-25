@@ -54,7 +54,7 @@ import { parseArgs } from "node:util";
 import { ASK_USAGE, parseAsk, runAsk } from "../lib/ask.mjs";
 import { CLIENTS, claudeExecutable, detectClients, findOnPath, hasConfigWriter, planClientConfig, readExistingServer } from "../lib/clients.mjs";
 import { planInboxSetup, planInboxSkill, planSessionInboxSetup, planSessionInboxSkill, copyToClipboardHint } from "../lib/codex-app.mjs";
-import { fetchCliManifest, runDoctor, updateCheck } from "../lib/doctor.mjs";
+import { DEFAULT_HUB, fetchCliManifest, runDoctor, updateCheck } from "../lib/doctor.mjs";
 import { writeWithBackup } from "../lib/files.mjs";
 import { HELPERS, readInstallManifest } from "../lib/helpers.mjs";
 import { applyInstall, cliBuild, driftLine, installHelpers, installState, liveConsumers, planUpgrade, redactSecrets } from "../lib/generations.mjs";
@@ -69,7 +69,6 @@ import {
 import { hubCall, projectHeaders, projectIdentity, resolveHub, runSessionCommand, SESSION_COMMANDS, SESSION_USAGE, syncProjectAllowlist } from "../lib/session.mjs";
 
 const USAGE = `usage: opencadre connect --code oc_XXXXXXXXXX [--hub URL] [--client auto|${CLIENTS.join("|")}] [--project DIR] [--replace] [--dry-run] [--verbose]\n       opencadre connect --code ocd_XXXXXXXXXX [--hub URL] [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]\n       opencadre connect [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]   (re-run setup on a connected computer)\n       opencadre connect --upgrade [--hub URL] [--force] [--dry-run] [--offline] [--verbose]   (install this CLI's helpers, verified against the hub, and bring every connected tool's OpenCadre config current)\n       opencadre doctor --client <tool> [--home DIR]   (one tool: reports the launch gate's capabilities)\n       opencadre update [--status | --check [--hub URL] | --policy notify|off] [--home DIR]   (this computer's update policy, and a manual check against the hub)\n       ${ASK_USAGE}\n       ${SESSION_USAGE}`;
-const DEFAULT_HUB = "https://hub.opencadre.example";
 const LABELS = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", cursor: "Cursor", antigravity: "Antigravity", gemini: "Gemini CLI", grok: "Grok Build", opencode: "OpenCode", qwen: "Qwen Code", amp: "Amp", kilo: "Kilo Code", cline: "Cline", devin: "Devin", droid: "Factory Droid", crush: "Crush", vibe: "Mistral Vibe", goose: "Goose", copilot: "Copilot CLI", windsurf: "Windsurf", reasonix: "Reasonix" };
 // Overridable so tests can exercise a hub that never answers without waiting 30 s.
 const TIMEOUT_MS = Number(process.env.OPENCADRE_CONNECT_TIMEOUT_MS) || 30_000;
@@ -803,7 +802,7 @@ function toolLines(tools, measuring, { codexSkill }) {
     grok: "set up: every session joins as its own agent (opencadre-session server, hooks: clearance gate, mail at turn end)",
     cline: "set up: every session joins as its own agent (opencadre-session server, hooks: identity stamp, clearance gate, mail while it works)",
     kilo: "set up: every session joins as its own agent (opencadre-session server, OpenCadre plugin: identity stamp, clearance gate, mail, idle wake)",
-    windsurf: "set up: risky shell commands in Cascade conversations are held for approval (clearance only: Windsurf's hooks cannot name a chat to OpenCadre's tools)",
+    windsurf: "set up: approval gate for risky shell commands in Cascade conversations (clearance only: Windsurf's hooks cannot name a chat to OpenCadre's tools)",
     copilot: "set up: every session joins as its own agent (opencadre-session server, hooks: identity stamp, clearance gate, mail at turn end)",
     goose: "set up: every session joins as its own agent (opencadre-session extension, OpenCadre plugin: clearance gate, mail at turn end)",
   };
@@ -1329,37 +1328,37 @@ async function connectMachine(opts) {
   }
   if (!enabled) next.push("Enable the projects this computer should join in the console under Settings → Projects. Chats in other projects see no OpenCadre at all.");
   if (tools.includes("windsurf")) {
-    next.push("Windsurf: risky shell commands in Cascade conversations wait for approval in OpenCadre; each Cascade conversation that runs one appears as an agent of its own. Devin Desktop's default Devin Local agent does not run Cascade hooks; connect it with --client devin. Windsurf's hooks cannot give a chat OpenCadre's tools or mail; for those, connect Windsurf as a named agent with an agent code (oc_) from the console.");
+    next.push("Windsurf: risky shell commands in Cascade conversations go through OpenCadre's approval gate; each Cascade conversation that runs one appears as an agent of its own. Devin Desktop's default Devin Local agent does not run Cascade hooks; connect it with --client devin. Windsurf's hooks cannot give a chat OpenCadre's tools or mail; for those, connect Windsurf as a named agent with an agent code (oc_) from the console.");
   }
   if (tools.includes("copilot")) {
-    next.push("Copilot CLI: each session is its own agent, and /new or /clear starts a new one. Risky shell commands wait for approval in OpenCadre; new mail reaches a session when its turn ends. Copilot CLI has no supported way to wake an idle session.");
+    next.push("Copilot CLI: each session is its own agent, and /new or /clear starts a new one. Risky shell commands go through OpenCadre's approval gate; new mail reaches a session when its turn ends. Copilot CLI has no supported way to wake an idle session.");
   }
   if (tools.includes("goose")) {
-    next.push("Goose: each session is its own agent, and a new session (/new) is a new agent; a subagent that uses OpenCadre joins as an agent of its own. Risky shell commands wait for approval in OpenCadre; new mail reaches a session when its turn ends. Goose cannot wake an idle session, and it runs no plugin hooks for subagents or code mode, so commands those run are not held by OpenCadre.");
+    next.push("Goose: each session is its own agent, and a new session (/new) is a new agent; a subagent that uses OpenCadre joins as an agent of its own. Risky shell commands go through OpenCadre's approval gate; new mail reaches a session when its turn ends. Goose cannot wake an idle session, and it runs no plugin hooks for subagents or code mode, so commands those run are not held by OpenCadre.");
   }
   if (tools.includes("devin")) {
-    next.push("Devin: each session is its own agent, in the CLI and in Devin Desktop's Devin Local. Risky shell commands wait for approval in OpenCadre, a session is told its name when it starts, and new mail reaches it when its turn ends. Devin still asks before any OpenCadre tool runs, unless you allow them in Devin. A legacy Cascade conversation reads the same MCP file but cannot name itself, so its OpenCadre calls are refused. Start a new Devin session to load the hooks.");
+    next.push("Devin: each session is its own agent, in the CLI and in Devin Desktop's Devin Local. Risky shell commands go through OpenCadre's approval gate, a session is told its name when it starts, and new mail reaches it when its turn ends. Devin still asks before any OpenCadre tool runs, unless you allow them in Devin. A legacy Cascade conversation reads the same MCP file but cannot name itself, so its OpenCadre calls are refused. Start a new Devin session to load the hooks.");
   }
   if (tools.includes("vibe")) {
-    next.push("Mistral Vibe: each session is its own agent. Risky shell commands wait for approval in OpenCadre for up to 9 minutes, and a gate that fails blocks the command. A session is told its name with its first tool result, and new mail continues its turn when it ends (up to Vibe's three times a turn). Vibe cannot wake an idle session. Start a new Vibe session to load the hooks.");
+    next.push("Mistral Vibe: each session is its own agent. Risky shell commands go through OpenCadre's approval gate (a held command waits up to 9 minutes), and a gate that fails blocks the command. A session is told its name with its first tool result, and new mail continues its turn when it ends (up to Vibe's three times a turn). Vibe cannot wake an idle session. Start a new Vibe session to load the hooks.");
   }
   if (tools.includes("crush")) {
-    next.push("Crush: each session is its own agent. Risky shell commands wait for approval in OpenCadre for up to 9 minutes, a session is told its name at its first tool, and new mail reaches it with its tool results while it works. Crush has no hook at the end of a turn, so mail cannot continue a turn or wake an idle session. Crush still asks before an OpenCadre tool runs unless you allow it in Crush. Start a new Crush session to load the hooks.");
+    next.push("Crush: each session is its own agent. Risky shell commands go through OpenCadre's approval gate (a held command waits up to 9 minutes), a session is told its name at its first tool, and new mail reaches it with its tool results while it works. Crush has no hook at the end of a turn, so mail cannot continue a turn or wake an idle session. Crush still asks before an OpenCadre tool runs unless you allow it in Crush. Start a new Crush session to load the hooks.");
   }
   if (tools.includes("droid")) {
-    next.push("Factory Droid: each session is its own agent (every OpenCadre call names its session). Risky shell commands wait for approval in OpenCadre for up to 9 minutes, a session is told its name when it starts, and new mail reaches it when its turn ends. Droid still asks before an OpenCadre tool runs unless you allow it in Droid. Start a new Droid session to load the hooks.");
+    next.push("Factory Droid: each session is its own agent (every OpenCadre call names its session). Risky shell commands go through OpenCadre's approval gate (a held command waits up to 9 minutes), a session is told its name when it starts, and new mail reaches it when its turn ends. Droid still asks before an OpenCadre tool runs unless you allow it in Droid. Start a new Droid session to load the hooks.");
   }
   if (tools.includes("grok")) {
-    next.push("Grok Build: each session is its own agent; a subagent's OpenCadre calls act as its parent. Risky shell commands (run_terminal_command and monitor) wait for approval in OpenCadre, and a subagent's are blocked, since it has no session of its own to ask as. New mail reaches a session when its turn ends. Grok also runs Claude Code's hooks from ~/.claude/settings.json; those stay out of Grok's sessions now that Grok has its own. Start a new Grok session to load them.");
+    next.push("Grok Build: each session is its own agent; a subagent's OpenCadre calls act as its parent. Risky shell commands (run_terminal_command and monitor) go through OpenCadre's approval gate. A subagent has no session of its own to ask as: its risky commands are blocked if this computer last read Ask or Strict for the project, and otherwise run unrecorded. New mail reaches a session when its turn ends. Grok also runs Claude Code's hooks from ~/.claude/settings.json; those stay out of Grok's sessions now that Grok has its own. Start a new Grok session to load them.");
   }
   if (tools.includes("cline")) {
-    next.push("Cline: each session is its own agent. Risky shell commands wait for approval in OpenCadre for up to 100 seconds (Cline stops waiting for a hook at 120), and a denied command is replaced by a note saying why. New mail and what changed reach a session while it works, after its tools run; Cline gives no way to continue a turn or wake an idle session. Start a new Cline session to load the hooks.");
+    next.push("Cline: each session is its own agent. Risky shell commands go through OpenCadre's approval gate (a held command waits up to 100 seconds, since Cline stops waiting for a hook at 120), and a denied command is replaced by a note saying why. New mail and what changed reach a session while it works, after its tools run; Cline gives no way to continue a turn or wake an idle session. Start a new Cline session to load the hooks.");
   }
   if (tools.includes("antigravity")) {
-    next.push("Antigravity: each conversation is its own agent. Risky shell commands wait for approval in OpenCadre; new mail reaches a conversation when its turn ends, and the conversation is told to keep a wake watcher running in the background for mail that arrives while it is idle. Restart Antigravity so it loads the OpenCadre server and hooks.");
+    next.push("Antigravity: each conversation is its own agent. Risky shell commands go through OpenCadre's approval gate; new mail reaches a conversation when its turn ends, and the conversation is told to keep a wake watcher running in the background for mail that arrives while it is idle. Restart Antigravity so it loads the OpenCadre server and hooks.");
   }
   if (tools.includes("kilo")) {
-    next.push("Kilo Code: each session is its own agent, and a subagent that uses OpenCadre is an agent of its own. Risky shell commands wait for approval in OpenCadre (notebook cells the VS Code extension runs are not held); new mail reaches a session when its turn ends, and a session used in the last two hours gets a message when mail arrives while Kilo is running (each starts a turn). Restart Kilo to load the OpenCadre plugin.");
+    next.push("Kilo Code: each session is its own agent, and a subagent that uses OpenCadre is an agent of its own. Risky shell commands go through OpenCadre's approval gate (notebook cells the VS Code extension runs do not); new mail reaches a session when its turn ends, and a session used in the last two hours gets a message when mail arrives while Kilo is running (each starts a turn). Restart Kilo to load the OpenCadre plugin.");
   }
   if (tools.includes("amp")) {
     next.push("Amp: each thread is its own agent. New mail reaches a thread when its turn ends, and a thread used in the last two hours gets a message when mail arrives while Amp is running (each starts a turn). Run \"plugins: reload\" in Amp, or restart it, to load the OpenCadre plugin.");
@@ -1375,13 +1374,14 @@ async function connectMachine(opts) {
     next.push("Cursor: open the enabled project folder in Cursor and start the chat there. The empty Agents window has no project MCP tools. Enable opencadre-project in Customize > MCPs and select Opencadre Project under Add agents, context, tools > MCP for that chat.");
     next.push("Cursor: call OpenCadre with native CallMcpTool or GetDynamicTools + CallDynamicTool, using the discovered project server and opencadre_<tool> name. Never run opencadre-mcp.mjs from Shell; that bypasses the chat identity hook.");
     next.push("Cursor: each chat is its own session, named by its conversation. New mail reaches a chat when its turn ends or while it uses tools; Cursor has no supported idle wake in this setup, so a chat you are not using sees its mail on your next message.");
-    next.push("Cursor: if it asks whether to allow the OpenCadre MCP server or its hooks, allow them; risky shell commands are held in OpenCadre for approval before they run.");
+    next.push("Cursor: if it asks whether to allow the OpenCadre MCP server or its hooks, allow them; risky shell commands go through OpenCadre's approval gate before they run.");
   }
   if (tools.includes("codex")) {
     next.push("Codex: each chat uses its own OpenCadre identity. Returning with the same OpenCadre identity can keep its name and inbox; a new identity does not inherit them.");
     next.push("Codex: in the desktop app, send one ordinary message in the folder you work in (Codex lists a folder's hooks only after a chat has run there), then open Settings > Hooks, review and trust each OpenCadre hook, then start a new chat. In Codex CLI, use /hooks instead. Until trusted, identity, mail and the approval gate are not ready.");
     if (setup) next.push(`The optional Codex inbox message below is also saved to ${setup.file}.`);
   }
+  next.push("Approvals: in Notify, the default, a risky command is recorded and runs. To make it wait for a person, an owner or admin chooses Ask or Strict in the console under Settings > Safety.");
   if (namedClaude.found && namedClaude.key && here.source !== "claude-code") {
     const who = await existingAgentName(namedClaude.url, hub, namedClaude.key);
     notes.push(`${claudeLabel} on this computer also has a user-wide named agent${who ? ` ("${who}")` : ""}. A named agent wins wherever it's configured, so sessions keep acting as it until that entry is removed (claude mcp remove -s user opencadre).`);
@@ -1554,7 +1554,7 @@ Note: ${retrust}
   const next = project
     ? [`Open a NEW Claude Code session in ${project}: this agent exists only there. Sessions in other folders keep their own agent.`]
     : [`Restart ${LABELS[client]} (or reload its MCP servers) so it loads the opencadre server.`];
-  if (client === "claude-code") next.push("Idle wake is on: the Stop hook runs opencadre-wake.mjs with asyncRewake, so new mail wakes an idle session.");
+  if (client === "claude-code") next.push("New mail reaches this agent when its turn ends. The Stop hook also runs opencadre-wake.mjs with asyncRewake to wake an idle session; that it does is not yet verified.");
   if (client === "codex") next.push("Codex: in the desktop app, send one ordinary message in the folder you work in (Codex lists a folder's hooks only after a chat has run there), then open Settings > Hooks, review and trust each OpenCadre hook, then start a new chat. In Codex CLI, use /hooks instead. Until trusted, identity, mail and the approval gate are not ready.");
   if (client === "antigravity") next.push("Inbox hooks are installed globally (~/.gemini/config/hooks.json), so every workspace gets them. If a workspace already has its own .agent/hooks.json (or .agents/hooks.json), that one wins there instead -- add the same opencadre-inbox entry to it, or remove it to use the global one.");
   const report = (filesBlock) => [

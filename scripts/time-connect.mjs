@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Times a real connect, end to end, the way a new user experiences it (R5, five-minute connect).
 //
-//   OPENCADRE_OPERATOR_KEY=… node scripts/time-connect.mjs --client codex [--hub https://hub.opencadre.example] [--name Codex-Timing] [--out docs/planning/CONNECT_TIMING.md]
+//   OPENCADRE_OPERATOR_KEY=… node scripts/time-connect.mjs --client codex [--hub http://localhost:8787] [--name Codex-Timing] [--out docs/planning/CONNECT_TIMING.md]
 //
 // It creates a connect code, prints the command to run, then watches the hub and stamps each stage:
 //   command shown → CLI finished (installed) → client connected (online)
@@ -17,7 +17,7 @@ const LIMIT_MS = 30 * 60_000;
 const { values } = parseArgs({
   options: {
     client: { type: "string" },
-    hub: { type: "string", default: "https://hub.opencadre.example" },
+    hub: { type: "string", default: "http://localhost:8787" },
     name: { type: "string" },
     out: { type: "string", default: "docs/planning/CONNECT_TIMING.md" },
     "poll-ms": { type: "string", default: "2000" },

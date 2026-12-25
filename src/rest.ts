@@ -42,7 +42,8 @@ import { ackEvent, pullEvents } from "./deliveries.js";
 import { getAwareness } from "./awareness.js";
 import { CLI_TARBALL, CONNECT_CLIENTS, cliTarballUrl, connectCodeStatus, connectCommand, createConnectCode, redeemConnectCode } from "./connect.js";
 import type { ConnectClient } from "./connect.js";
-import { STAMP_PATTERN, cliManifest, currentCliPackage, publicHubUrl } from "./cli-package.js";
+import { STAMP_PATTERN, cliManifest, currentCliPackage } from "./cli-package.js";
+import { publicHubUrl, requestConsoleUrl } from "./public-url.js";
 import { cliProvenanceProblem } from "./cli-provenance-guard.js";
 import { parseUsageReport, setAgentUsage } from "./usage.js";
 import { validateWebhookAuthHeader, validateWebhookUrl } from "./webhook-guard.js";
@@ -553,8 +554,7 @@ app.post("/v1/org/agents/:agentId/webhook/test", requireAgentAuth, requirePermis
 });
 
 // --- People: sign-in, workspaces, members, invites (docs/design/ACCOUNTS.md) -----------
-const publicAppUrl = (req: Request) =>
-  (process.env.OPENCADRE_PUBLIC_APP_URL || (process.env.NODE_ENV === "production" ? "https://app.opencadre.example" : `${req.protocol}://${req.get("host")}`)).replace(/\/+$/, "");
+const publicAppUrl = (req: Request) => requestConsoleUrl({ secure: req.secure, host: req.get("host"), localAddress: req.socket.localAddress });
 const PKCE_COOKIE = "oc_pkce";
 // Only a path inside the console, or the MCP connector's consent page (a signed-out person comes back to it after
 // sign-in, src/rest.ts GET /oauth/authorize): never an absolute URL, protocol-relative URL, backslash trick, or ".."
@@ -928,8 +928,8 @@ app.get("/v1/org/usage", requireAgentAuth, requirePermission("orgUsage.read"), (
 });
 
 // --- Connect codes: console -> one command -> connected agent -----------------
-// The console runs on app.opencadre.example, but agents talk to the hub host, so the
-// command names the public hub explicitly instead of trusting the request's host. One definition (src/cli-package.ts),
+// The console may be served on another host than the one agents talk to, so the
+// command names the public hub explicitly instead of trusting the request's host. One definition (src/public-url.ts),
 // shared with the awareness digest's connector item, which prints the same stamped command.
 
 // --- MCP connector: protected resource metadata (RFC 9728; docs/design/MCP-CONNECTOR.md) --------------------------------

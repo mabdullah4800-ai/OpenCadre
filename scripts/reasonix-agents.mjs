@@ -27,7 +27,7 @@ import { join, resolve } from "node:path";
 import { reasonixHome, resolveFolderAgent } from "./reasonix-opencadre-hook.mjs";
 import { pathToFileURL } from "node:url";
 
-const DEFAULT_HUB = "https://app.opencadre.example";
+const DEFAULT_HUB = "http://localhost:8787";
 const DEFAULT_ROOT = ".worktrees";
 const TIMEOUT_MS = 15_000;
 

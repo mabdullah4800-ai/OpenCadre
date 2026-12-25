@@ -7,6 +7,7 @@ import { disconnectAgent } from "./live.js";
 import { ipv6Groups } from "./webhook-guard.js";
 import { emitEvent } from "./events.js";
 import { can, type Role } from "./permissions.js";
+import { publicConsoleUrl, publicHubUrl } from "./public-url.js";
 
 /**
  * The MCP connector, resource side (docs/design/MCP-CONNECTOR.md §3, PR1). The hub is both the OAuth 2.1 authorization
@@ -20,8 +21,8 @@ import { can, type Role } from "./permissions.js";
 
 export const oauthEnabled = (): boolean => process.env.OPENCADRE_OAUTH === "on";
 
-/** The issuer, and the origin of the resource. The same value `connect` commands are built from (rest.ts publicHubUrl). */
-export const oauthIssuer = (): string => (process.env.OPENCADRE_PUBLIC_HUB_URL || "https://hub.opencadre.example").replace(/\/+$/, "");
+/** The issuer, and the origin of the resource. The same value `connect` commands are built from (src/public-url.ts). */
+export const oauthIssuer = publicHubUrl;
 
 /** The one resource this hub protects. Claude requires the protected-resource metadata's `resource` to equal the URL the
  * person typed, path included, so it is the /mcp URL itself, with no trailing slash (RFC 8707 canonical form). */
@@ -29,10 +30,9 @@ export const mcpResource = (): string => `${oauthIssuer()}/mcp`;
 
 /** Where the consent page lives: the CONSOLE's origin, not the hub's. A person's session cookie is host-only and is set
  * on the console's host by sign-in (src/rest.ts /v1/auth/callback), so only a page on that host can see who is
- * approving. In production that is https://app.opencadre.example while the issuer stays https://hub.opencadre.example; RFC 8414
- * lets an endpoint live on another host than the issuer. Unset outside production, it is the issuer's own origin. */
-export const oauthConsentOrigin = (): string =>
-  (process.env.OPENCADRE_PUBLIC_APP_URL || (process.env.NODE_ENV === "production" ? "https://app.opencadre.example" : oauthIssuer())).replace(/\/+$/, "");
+ * approving. With OPENCADRE_PUBLIC_APP_URL set that can be another host than the issuer, which RFC 8414 allows. Unset, it
+ * is the issuer's own origin. */
+export const oauthConsentOrigin = publicConsoleUrl;
 
 export const PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource/mcp";
 export const OAUTH_SCOPE = "fleet";
