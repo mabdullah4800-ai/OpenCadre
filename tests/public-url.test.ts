@@ -49,16 +49,19 @@ describe("with no address configured", () => {
 });
 
 describe("the startup warning for a hub other computers cannot find", () => {
-  it("is given in production or with a sign-in provider, and only while no address is set", () => {
+  it("is given in production or with a sign-in provider, and only while the hub's address is not set", () => {
     expect(publicAddressProblem(false)).toBeNull();
     expect(publicAddressProblem(true)).toContain("http://localhost:8787");
     vi.stubEnv("NODE_ENV", "production");
     expect(publicAddressProblem(false)).toContain("OPENCADRE_PUBLIC_HUB_URL");
-    for (const name of ["OPENCADRE_PUBLIC_HUB_URL", "OPENCADRE_PUBLIC_APP_URL"]) {
-      vi.stubEnv(name, "https://hub.example.test");
-      expect(publicAddressProblem(true)).toBeNull();
-      vi.stubEnv(name, undefined);
-    }
+    expect(publicAddressProblem(false)).toContain("works only on this computer");
+    noteListeningAddress({ address: "192.168.1.20", port: 8787, family: "IPv4" });
+    expect(publicAddressProblem(false)).toContain("http://192.168.1.20:8787, which other computers may not reach");
+    // The console's own address doesn't fix connect commands or OAuth.
+    vi.stubEnv("OPENCADRE_PUBLIC_APP_URL", "https://app.example.test");
+    expect(publicAddressProblem(false)).toContain("so connect commands and agents' sign-in use");
+    vi.stubEnv("OPENCADRE_PUBLIC_HUB_URL", "https://hub.example.test");
+    expect(publicAddressProblem(true)).toBeNull();
   });
 });
 
@@ -188,7 +191,7 @@ describe("the hub process (src/index.ts)", { timeout: 90_000 }, () => {
     try {
       expect(hub.port).toBeGreaterThan(0);
       expect(hub.host).toBeUndefined();
-      expect(hub.log()).not.toContain("no public address is set");
+      expect(hub.log()).not.toContain("OPENCADRE_PUBLIC_HUB_URL is not set");
       if (outside) expect(await reaches(outside, hub.port)).toBe(true);
       const post = async (route: string, key: string, body: unknown) => (await fetch(`http://127.0.0.1:${hub.port}${route}`, {
         method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body),
@@ -205,7 +208,7 @@ describe("the hub process (src/index.ts)", { timeout: 90_000 }, () => {
   it("OPENCADRE_HOST limits the address it listens on", async () => {
     const hub = await boot({ OPENCADRE_HOST: "127.0.0.1", SUPABASE_URL: "https://provider.example.test", SUPABASE_PUBLISHABLE_KEY: "publishable-test-value" });
     try {
-      await waitFor(() => hub.log().includes(`no public address is set, so sign-in, links and connect commands use http://localhost:${hub.port}`), "the address warning");
+      await waitFor(() => hub.log().includes(`OPENCADRE_PUBLIC_HUB_URL is not set, so sign-in, links and connect commands use http://localhost:${hub.port}`), "the address warning");
       expect(hub.host).toBe("127.0.0.1");
       expect(await reaches("127.0.0.1", hub.port)).toBe(true);
       if (outside) expect(await reaches(outside, hub.port)).toBe(false);
