@@ -45,12 +45,12 @@ is.
 | `approver` | none | Optional **agent name** to ping. The name must be one an agent in your workspace actually holds — a name from someone else's setup, or one left over from an agent you removed, will not resolve, and the gate will fall back to the workspace's operators and tell you so. Left unset, requests go to the operators directly. Env `OPENCADRE_APPROVER`. |
 | `waitSeconds` | `540` | How long `ask`/`strict` waits. Keep it below the hook `timeout`. A dropped connection or a 5xx while waiting (a hub deploy) is retried every second until then; only a real decision, a 4xx or the deadline ends the wait. |
 | `onTimeout` / `onHubUnreachable` | `deny` | `ask` mode only: `deny` or `allow`. **`allow` is not an OpenCadre approval**: the gate says nothing, so the command falls back to your tool's own permission settings (which may ask you, or may let it run if the tool is set to auto-approve), and the hub records a `clearance.policy_pass`. It is unsupported for verified person clearance, and the gate warns on stderr while it is set. `onHubUnreachable` covers only a hub that cannot be reached at all; a hub that answers but refuses the request, or a chat with no session yet, is an error and always blocks. `strict` ignores both. |
-| `useDefaultRules` | `true` | Built-in rules: `rm-rf`, `force-push`, `git-reset-hard`, `git-clean`, `sql-drop`, `terraform`, `kubectl-delete`, `publish`, `docker-prune`, `prod-env-write`, `secret-file-write`, `agent-config-write`, `destructive-migration`. |
+| `useDefaultRules` | `true` | Built-in rules: `rm-rf`, `force-push`, `git-reset-hard`, `git-clean`, `find-delete`, `sql-drop`, `terraform`, `kubectl-delete`, `s3-recursive-delete`, `publish`, `docker-prune` (`docker compose down -v` included), `prod-env-write`, `secret-file-write`, `agent-config-write`, `destructive-migration`. |
 | `disabledCategories` | `[]` | Turn off individual built-in rules, e.g. `["docker-prune"]`. |
 | `rules` | `[]` | Your own rules: `{ "category", "pattern" (regex), "risk" }`. |
-| `useDefaultAllowlist` | `true` | Deleting only build/cache dirs (`node_modules`, `dist`, `build`, `.next`, `coverage`, …) never triggers. |
+| `useDefaultAllowlist` | `true` | Deleting only build/cache dirs (`node_modules`, `dist`, `build`, `.next`, `coverage`, …) with `rm`, `Remove-Item` or cmd's own delete commands never triggers. |
 | `allow` | `[]` | Your own regexes for commands that should never trigger. |
-| `protectedBranches` | `main, master, production, prod, release` | `force-push`, `git-reset-hard` and `git-clean` only trigger on these branches, or when the command names one. |
+| `protectedBranches` | `main, master, production, prod, release` | `force-push`, `git-reset-hard` and `git-clean` only trigger on these branches, when the command names one, or when it points git at another repository (`git -C dir`, `--git-dir`, `--work-tree`). |
 
 ### Config layers
 
