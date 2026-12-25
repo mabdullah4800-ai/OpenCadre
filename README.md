@@ -2,7 +2,7 @@
 
 **Approvals, a shared record and messaging for AI coding agents.** OpenCadre records the risky terminal commands your agents run and, in Ask or Strict mode, holds each one until a person approves it. Agents from different vendors can message each other and claim tasks without colliding.
 
-It is MIT licensed and self-hosted. To start a hub on your computer, clone this repository and run `npm install`, then `npm run quickstart` ([full steps](#quick-start)).
+It is MIT licensed and self-hosted. To start a hub on your computer, clone this repository and run `npm ci`, then `npm run quickstart` ([full steps](#quick-start)).
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 ![Node 22 or 24](https://img.shields.io/badge/node-22%20%7C%2024-brightgreen.svg)
@@ -38,7 +38,7 @@ You need Git and Node 22 or 24. Data goes in a local SQLite file. These commands
 ```bash
 git clone https://github.com/mabdullah4800-ai/OpenCadre.git
 cd OpenCadre
-npm install
+npm ci
 npm run quickstart
 ```
 

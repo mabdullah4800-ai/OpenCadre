@@ -2,7 +2,7 @@
 
 To try OpenCadre on one computer, run `npm run quickstart` ([README](../README.md#quick-start)) and stop here. This page is for a hub that keeps running or that other computers connect to.
 
-It assumes you have cloned the repository and run `npm install` in it. Run every command from the repository folder. Where bash and PowerShell differ, both are shown; a single block works in both.
+It assumes you have cloned the repository and run `npm ci` in it. Run every command from the repository folder. Where bash and PowerShell differ, both are shown; a single block works in both.
 
 ## Settings
 
@@ -165,7 +165,7 @@ Back up first and stop the hub. Then:
 
 ```bash
 git pull
-npm install
+npm ci
 npm run build
 ```
 

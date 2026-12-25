@@ -20,7 +20,7 @@ full command the console prints. `hub.opencadre.example` stands for your hub's a
 Clone the repository, then run these in it (any shell):
 
 ```bash
-npm install
+npm ci
 npm run quickstart
 ```
 
