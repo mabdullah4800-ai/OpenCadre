@@ -24,9 +24,10 @@ import { inputsDigest } from "../scripts/cli-build-info.mjs";
 const { app } = await import("../src/rest.js");
 const { cliTarballUrl } = await import("../src/connect.js");
 const { tarEntry } = await import("../src/cli-package.js");
+const { publicHubUrl } = await import("../src/public-url.js");
 
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
-const PUBLIC_HUB = (process.env.OPENCADRE_PUBLIC_HUB_URL || "https://hub.opencadre.example").replace(/\/+$/, "");
+const PUBLIC_HUB = publicHubUrl();
 
 let server: http.Server;
 let hub: string;

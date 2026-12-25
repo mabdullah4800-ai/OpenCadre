@@ -8,6 +8,9 @@ import { createOrganization, registerAgent } from "../src/service.js";
 // These tests assert the exact command text, so pin "no built CLI package": whether dist/cli exists on this checkout
 // must not change the result (tests/cli-url-stamp.test.ts covers the ?v= stamp itself).
 process.env.OPENCADRE_CLI_TARBALL = "__no_cli_package_in_this_test__.tgz";
+// Nor may the shell's own hub settings.
+delete process.env.OPENCADRE_PUBLIC_HUB_URL;
+delete process.env.PORT;
 
 let server: http.Server;
 let baseUrl: string;
@@ -73,7 +76,7 @@ describe("POST /v1/connect-codes", () => {
     expect(ttl).toBeGreaterThan(14 * 60_000);
     expect(ttl).toBeLessThanOrEqual(15 * 60_000 + 1000);
     expect(body.command).toBe(
-      `npx -y https://hub.opencadre.example/cli/opencadre-cli.tgz connect --hub https://hub.opencadre.example --code ${body.code} --client codex`,
+      `npx -y http://localhost:8787/cli/opencadre-cli.tgz connect --hub http://localhost:8787 --code ${body.code} --client codex`,
     );
   });
 
@@ -86,11 +89,11 @@ describe("POST /v1/connect-codes", () => {
     expect(explicit.body.command).not.toContain("--client");
   });
 
-  // The console runs on app.opencadre.example but agents must reach MCP on the hub host, so the console's "Connect an app"
+  // The console can be on another host, but agents must reach MCP on the hub host, so the console's "Connect an app"
   // links and commands take the hub from /v1/me rather than from the page's own origin.
   it("GET /v1/me names the public hub, the same one the commands use", async () => {
     const { operator } = orgWithOperator();
-    expect((await (await call("GET", "/v1/me", { key: operator.apiKey })).json()).hubUrl).toBe("https://hub.opencadre.example");
+    expect((await (await call("GET", "/v1/me", { key: operator.apiKey })).json()).hubUrl).toBe("http://localhost:8787");
     process.env.OPENCADRE_PUBLIC_HUB_URL = "https://hub.example.test/";
     expect((await (await call("GET", "/v1/me", { key: operator.apiKey })).json()).hubUrl).toBe("https://hub.example.test");
   });

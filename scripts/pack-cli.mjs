@@ -40,7 +40,8 @@ export function realNpmPack(stage, dest) {
   if (!npm) throw new Error("could not find npm-cli.js next to node");
   const packed = spawnSync(process.execPath, [npm, "pack", stage, "--pack-destination", dest, "--json"], { encoding: "utf8", windowsHide: true });
   if (packed.status !== 0) throw new Error(`npm pack failed:\n${packed.stderr}`);
-  const [{ filename }] = JSON.parse(packed.stdout);
+  // An array up to npm 11; npm 12 prints an object keyed by package name.
+  const [{ filename }] = Object.values(JSON.parse(packed.stdout));
   const file = join(dest, filename);
   return { file, bytes: readFileSync(file) };
 }

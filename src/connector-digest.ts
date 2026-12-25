@@ -31,7 +31,8 @@
 // inside one day.
 import { db } from "./db.js";
 import { connectorHealth, type ConnectorStatus } from "./connector-health.js";
-import { cliAliasUrl, currentCliPackage, publicHubUrl } from "./cli-package.js";
+import { cliAliasUrl, currentCliPackage } from "./cli-package.js";
+import { publicHubUrl } from "./public-url.js";
 import { emitEvent } from "./events.js";
 
 export const CONNECTOR_DIGEST_DEDUPE_MS = 24 * 3600_000;

@@ -258,6 +258,20 @@ describe("a check the user asks for still reads the manifest under off", () => {
     expect(r.out).toContain("No OpenCadre helpers are installed");
     expect(existsSync(path.join(h, ".opencadre", "bin"))).toBe(false);
   }, SPAWN_TEST_TIMEOUT_MS);
+  it("with no --hub and no connected computer, update --check and connect ask a hub on this computer", async () => {
+    // fetch is replaced in the child, so a hub that happens to run on this machine's port 8787 is never asked.
+    const noNetwork = `data:text/javascript,${encodeURIComponent(`globalThis.fetch = async (url) => { console.log("asked " + url); throw new Error("no network"); };`)}`;
+    for (const [args, asked] of [
+      [["update", "--check"], "/cli/manifest.json"],
+      [["connect", "--code", "oc_ABCDEFGHJK", "--client", "codex"], "/"],
+    ] as const) {
+      const h = home();
+      const r = await runCli([...args, "--home", h], h, { NODE_OPTIONS: `--import=${noNetwork}` });
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain(`asked http://localhost:8787${asked}`);
+      expect(r.out + r.err).not.toContain("opencadre.example");
+    }
+  }, SPAWN_TEST_TIMEOUT_MS);
   it("doctor's reader (fetchCliManifest, shared with connect --upgrade) has no policy gate", async () => {
     const before = reads;
     const read = await fetchCliManifest(hub);

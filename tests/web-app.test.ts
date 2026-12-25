@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import http from "node:http";
 import { app } from "../src/rest.js";
+import { publicHubUrl } from "../src/public-url.js";
 import { createOrganization, registerAgent } from "../src/service.js";
 
 let server: http.Server;
@@ -131,7 +132,7 @@ describe("GET /v1/me", () => {
     const { billing, ...rest } = await res.json();
     expect(rest).toEqual({
       agentId, agentName: "Operator", role: "agent", orgId, orgName: "Console Org", memberRole: null, webhook_url: null, webhook_auth_set: false,
-      workspace: { paused: false, pausedAt: null, pausedBy: null }, hubUrl: "https://hub.opencadre.example",
+      workspace: { paused: false, pausedAt: null, pausedBy: null }, hubUrl: publicHubUrl(),
     });
     expect(billing).toMatchObject({ plan: "trial", readOnly: false, reason: null });
   });

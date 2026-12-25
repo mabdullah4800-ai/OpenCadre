@@ -30,6 +30,10 @@ import { codexDaemonVersionWarning } from "./codex-daemon.mjs";
  * expensive error class is a correct measurement reported as a claim about something else, and this
  * is the artifact other lanes will cite as evidence for their own gate cells. */
 
+/** The hub asked when neither --hub nor a stored credential names one: where a hub started with no configuration listens
+ * (src/public-url.ts). */
+export const DEFAULT_HUB = "http://localhost:8787";
+
 const FRESH_MS = 3 * 60_000;
 const AMBER_MS = 60 * 60_000;
 const TIMEOUT_MS = 15_000;
@@ -697,7 +701,7 @@ export async function runDoctor({ client = "codex", home, color = false, project
     // brings the helpers AND this matcher current. With no verifiable manifest no command is printed (never a bare URL).
     if (hooks.gateUncovered) {
       summary.gate_matcher = "outdated";
-      const gateHub = (stored?.hub ?? server.url?.replace(/\/mcp\/?$/, "") ?? "https://hub.opencadre.example").replace(/\/+$/, "");
+      const gateHub = (stored?.hub ?? server.url?.replace(/\/mcp\/?$/, "") ?? DEFAULT_HUB).replace(/\/+$/, "");
       const gateManifest = await fetchCliManifest(gateHub);
       gateFix = gateManifest.ok
         ? `run \`${gateManifest.command}\` (it brings the helpers and this matcher current), then open new chats`
@@ -708,7 +712,7 @@ export async function runDoctor({ client = "codex", home, color = false, project
     // times out or cannot start. The same one-command fix: `connect --upgrade` adds the field in place.
     if (hooks.gateFailsOpen) {
       summary.gate_fail_closed = "missing";
-      const gateHub = (stored?.hub ?? server.url?.replace(/\/mcp\/?$/, "") ?? "https://hub.opencadre.example").replace(/\/+$/, "");
+      const gateHub = (stored?.hub ?? server.url?.replace(/\/mcp\/?$/, "") ?? DEFAULT_HUB).replace(/\/+$/, "");
       const gateManifest = await fetchCliManifest(gateHub);
       gateFix = gateManifest.ok
         ? `run \`${gateManifest.command}\` (it brings the helpers and this entry current), then open new chats`
@@ -728,7 +732,7 @@ export async function runDoctor({ client = "codex", home, color = false, project
   // be read. NO DIRECTION: a difference cannot say which side is newer, so the words are "don't match", never "outdated".
   const binDir = join(home, ".opencadre", "bin");
   if (existsSync(binDir)) {
-    const hubRoot = (stored?.hub ?? "https://hub.opencadre.example").replace(/\/+$/, "");
+    const hubRoot = (stored?.hub ?? DEFAULT_HUB).replace(/\/+$/, "");
     // The hub this computer is connected to is asked for its manifest up front; with no stored hub, the default hub is
     // asked only when there is something to fix (as before PR-2), so a doctor run never contacts a hub it has no reason to.
     let manifest = stored?.hub ? await fetchCliManifest(hubRoot) : null;

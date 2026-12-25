@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc && node scripts/pack-cli.mjs",
     "start": "node dist/index.js",
+    "quickstart": "node scripts/quickstart.mjs",
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
