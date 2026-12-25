@@ -85,16 +85,20 @@ const PEM_FILE = String.raw`\S+\.pem\b`;
 // a file name after it. It stops the obvious forms only; the records are checked again where they are read.
 const AGENT_CONFIG_FILE = String.raw`(?:(AGENTS\.md|CLAUDE\.md|GEMINI\.md|(^|[\s/])\.mcp\.json|\.cursor/mcp\.json|\.claude/settings(\.local)?\.json|(opencadre-(approval-gate|wake|config|awareness|antigravity|mcp)|pure-ack)\.mjs)\b|\.opencadre[\\/]run\b)`;
 
+// A rule with an `argvCheck` also matches on the command's words (ARGV_CHECKS below), which sees the flag wherever the
+// tool would: moved, spelled out, or behind the tool's own global options.
 const DEFAULT_RULES = [
-  { category: "rm-rf", pattern: String.raw`\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR])\b`, risk: "high" },
-  { category: "force-push", pattern: String.raw`\bgit\s+push\b.*(--force\b|--force-with-lease\b|\s-f\b)`, risk: "high", branchAware: true },
-  { category: "git-reset-hard", pattern: String.raw`\bgit\s+reset\s+--hard\b`, risk: "medium", branchAware: true },
-  { category: "git-clean", pattern: String.raw`\bgit\s+clean\s+-[a-zA-Z]*f`, risk: "medium", branchAware: true },
+  { category: "rm-rf", pattern: String.raw`\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR])\b`, risk: "high", argvCheck: "rm-rf" },
+  { category: "force-push", pattern: String.raw`\bgit\s+push\b.*(--force\b|--force-with-lease\b|\s-f\b)`, risk: "high", branchAware: true, argvCheck: "force-push" },
+  { category: "git-reset-hard", pattern: String.raw`\bgit\s+reset\s+--hard\b`, risk: "medium", branchAware: true, argvCheck: "git-reset-hard" },
+  { category: "git-clean", pattern: String.raw`\bgit\s+clean\s+-[a-zA-Z]*f`, risk: "medium", branchAware: true, argvCheck: "git-clean" },
+  { category: "find-delete", pattern: "(?!)", risk: "high", argvCheck: "find-delete" },
   { category: "sql-drop", pattern: String.raw`\b(drop\s+(table|database|schema)|truncate\s+table)\b`, risk: "high" },
-  { category: "terraform", pattern: String.raw`\bterraform\s+(apply|destroy)\b`, risk: "high" },
-  { category: "kubectl-delete", pattern: String.raw`\bkubectl\s+delete\b`, risk: "high" },
+  { category: "terraform", pattern: String.raw`\bterraform\s+(apply|destroy)\b`, risk: "high", argvCheck: "terraform" },
+  { category: "kubectl-delete", pattern: String.raw`\bkubectl\s+delete\b`, risk: "high", argvCheck: "kubectl-delete" },
+  { category: "s3-recursive-delete", pattern: "(?!)", risk: "high", argvCheck: "s3-recursive-delete" },
   { category: "publish", pattern: String.raw`\b(npm|pnpm|yarn)\s+publish\b`, risk: "high" },
-  { category: "docker-prune", pattern: String.raw`\bdocker\s+(system\s+prune|volume\s+rm)\b`, risk: "medium" },
+  { category: "docker-prune", pattern: String.raw`\bdocker\s+(system\s+prune|volume\s+rm)\b`, risk: "medium", argvCheck: "compose-down-volumes" },
   // Writing or changing the secrets a production deploy reads: the .env.production file itself
   // (by redirect, cp, mv or tee), or the CLI commands that set a live host's environment/config/
   // secrets store directly.
@@ -174,11 +178,15 @@ const DEFAULT_RULES = [
 ];
 
 // Deleting only well-known build/cache output is routine, not risky. Both shells: the POSIX form, and the
-// PowerShell/cmd form (any Remove-Item alias, any switches, only those folder names as targets).
+// PowerShell/cmd form (any Remove-Item alias, any switches, only those folder names as targets). A `/` switch is one
+// letter and belongs to cmd's own commands: `/etc` is a path, not a switch.
 const BUILD_OUTPUT = String.raw`(node_modules|dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|__pycache__|\.pytest_cache|target|tmp)`;
+const BUILD_TARGET = String.raw`\s+['"]?(\.[\\/])?${BUILD_OUTPUT}[\\/]?['"]?`;
+const PS_SWITCH = String.raw`\s+-\w+(:\$(true|false))?`; // no other attached value: `-Path:$HOME` is a target
 const DEFAULT_ALLOW = [
-  String.raw`^\s*rm\s+-[a-zA-Z]+(\s+(\./)?${BUILD_OUTPUT}/?)+\s*$`,
-  String.raw`^\s*(remove-item|rm|ri|del|erase|rd|rmdir)((\s+[-/][\w:$]+)|(\s+['"]?(\.[\\/])?${BUILD_OUTPUT}[\\/]?['"]?))+\s*$`,
+  String.raw`^\s*rm(\s+(-[a-zA-Z]+|--(recursive|force|verbose)))+(\s+(\./)?${BUILD_OUTPUT}/?)+\s*$`,
+  String.raw`^\s*(remove-item|rm|ri)(${PS_SWITCH}|${BUILD_TARGET})+\s*$`,
+  String.raw`^\s*(del|erase|rd|rmdir)(${PS_SWITCH}|\s+/[a-z](:[\w-]+)?|${BUILD_TARGET})+\s*$`,
 ];
 
 const DEFAULTS = GATE_DEFAULTS;
@@ -253,6 +261,36 @@ function shellNormalize(raw) {
   let sawUnresolvedCommand = false;
   const DYNAMIC_MARK = "\u0000"; // opaque: not whitespace, not a word char, never a byte a real command contains
 
+  // The same words again, kept apart and grouped by simple command, for ARGV_CHECKS. `words` above loses both: joined
+  // text cannot tell `git -C "my repo" push` from four words, nor where one command ends.
+  const commands = [[]];
+  let isRedirectTarget = false; // the next word names a file, not an argument
+  let joinsPrevious = false; // the next word continues one a literal brace is part of: `{a,b}`, `{}`
+  const nextCommand = () => { commands.push([]); isRedirectTarget = false; joinsPrevious = false; };
+  const addToCommand = (text) => {
+    const argv = commands.at(-1);
+    if (isRedirectTarget) isRedirectTarget = false;
+    else if (joinsPrevious && argv.length) argv.push(argv.pop() + text);
+    else argv.push(text);
+    joinsPrevious = false;
+  };
+  const operatorInCommand = (c) => {
+    const argv = commands.at(-1);
+    const before = raw[i - 1] ?? " ";
+    const after = raw[i + 1] ?? " ";
+    if (c === "<" || c === ">") {
+      if (/\d/.test(before) && /^\d+$/.test(argv.at(-1) ?? "")) argv.pop(); // the 2 of `2>file`
+      isRedirectTarget = !raw.startsWith("<<<", i - 2); // `bash <<< "…"` feeds bash the text itself
+    } else if ((c === "&" && (/[<>]/.test(before) || after === ">")) || (c === "|" && before === ">")) {
+      // `>&2`, `&>file` and `>|file` are redirections, not the end of a command.
+    } else if ((c === "{" || c === "}") && !(/[\s;&|()]/.test(before) && /[\s;&|()]/.test(after))) {
+      // Only a brace standing alone groups commands; any other is part of a word.
+      if (/[\s;&|()]/.test(before) || !argv.length) argv.push(c);
+      else argv.push(argv.pop() + c);
+      joinsPrevious = !/[\s;&|()<>]/.test(after);
+    } else nextCommand();
+  };
+
   const startWord = () => { if (!cur) cur = { text: "", dynamic: false }; };
   const endWord = () => {
     if (!cur) return;
@@ -266,6 +304,7 @@ function shellNormalize(raw) {
       }
     }
     words.push(cur.text);
+    addToCommand(cur.text);
     cur = null;
   };
   const boundary = () => { endWord(); atCommandStart = true; };
@@ -295,13 +334,21 @@ function shellNormalize(raw) {
     i++;
   }
 
-  function consumeDollar() {
+  // $IFS outside quotes splits the word. Inside "..." it is ordinary whitespace in the middle of one: ending the word
+  // there left the rest of the string with no word to join, and the gate crashed instead of judging the command.
+  const fieldSplit = (quoted) => {
+    if (quoted) cur.text += " ";
+    else if (cur?.text) endWord();
+    else cur = null;
+  };
+
+  function consumeDollar(quoted = false) {
     if (raw.startsWith("$((", i)) { consumeBalanced(3, "((", "))"); cur.dynamic = true; cur.text += DYNAMIC_MARK; return; }
     if (raw.startsWith("$(", i)) { consumeBalanced(2, "$(", ")"); cur.dynamic = true; cur.text += DYNAMIC_MARK; return; }
     if (raw[i + 1] === "{") {
       const close = raw.indexOf("}", i + 2);
       const name = close > -1 ? raw.slice(i + 2, close) : null;
-      if (name === "IFS") { i = close + 1; endWord(); return; }
+      if (name === "IFS") { i = close + 1; fieldSplit(quoted); return; }
       if (name !== null) { i = close + 1; startWord(); cur.dynamic = true; cur.text += DYNAMIC_MARK; return; }
       startWord(); cur.text += "$"; i += 1; return; // unterminated ${...: '$' stands for itself
     }
@@ -310,7 +357,7 @@ function shellNormalize(raw) {
       while (j < n && isIdent(raw[j])) j++;
       const name = raw.slice(i + 1, j);
       i = j;
-      if (name === "IFS") { endWord(); return; }
+      if (name === "IFS") { fieldSplit(quoted); return; }
       startWord(); cur.dynamic = true; cur.text += DYNAMIC_MARK; return;
     }
     startWord(); cur.text += "$"; i += 1; // bare '$' with nothing recognizable after it: literal
@@ -334,7 +381,7 @@ function shellNormalize(raw) {
           i += 2;
           continue;
         }
-        if (raw[i] === "$") { consumeDollar(); continue; }
+        if (raw[i] === "$") { consumeDollar(true); continue; }
         if (raw[i] === "`") { consumeBacktick(); cur.dynamic = true; cur.text += DYNAMIC_MARK; continue; }
         cur.text += raw[i];
         i++;
@@ -350,7 +397,7 @@ function shellNormalize(raw) {
     }
     if (c === "$") { startWord(); consumeDollar(); continue; }
     if (c === "`") { startWord(); consumeBacktick(); cur.dynamic = true; cur.text += DYNAMIC_MARK; continue; }
-    if (/\s/.test(c)) { endWord(); i++; continue; }
+    if (/\s/.test(c)) { endWord(); if (c === "\n") nextCommand(); i++; continue; }
     if (";&|(){}<>".includes(c)) {
       // A command-boundary/redirection operator: ends whatever word was building (so quote-joining
       // never spans across one) and resets command-word detection for what follows, but the
@@ -359,6 +406,7 @@ function shellNormalize(raw) {
       endWord();
       words.push(c);
       atCommandStart = true;
+      operatorInCommand(c);
       i++;
       continue;
     }
@@ -368,7 +416,7 @@ function shellNormalize(raw) {
   }
   endWord();
 
-  return { text: words.filter((w) => w.length).join(" "), dynamicCommand: sawUnresolvedCommand };
+  return { text: words.filter((w) => w.length).join(" "), dynamicCommand: sawUnresolvedCommand, commands: commands.filter((argv) => argv.length) };
 }
 
 // --- PowerShell and cmd.exe ------------------------------------------------------------------------
@@ -482,7 +530,8 @@ function dropAssignments(words) {
 
 function psCommands(text, depth = 0) {
   const out = [];
-  for (const statement of psSplit(psStripComments(text))) {
+  // One kind of line ending, so a backtick before either continues the line.
+  for (const statement of psSplit(psStripComments(text.replaceAll("\r\n", "\n")))) {
     let words = dropAssignments(psWords(statement));
     // The call and dot-source operators: `& 'path\to\tool.exe' args` runs tool.exe.
     if ((words[0] === "&" || words[0] === ".") && words.length > 1) words = words.slice(1);
@@ -511,7 +560,7 @@ function psCommands(text, depth = 0) {
       if (encodedAt >= 0) {
         const encoded = encodedFlag(args[encodedAt])?.[2] ?? args[encodedAt + 1];
         const bytes = typeof encoded === "string" && /^[A-Za-z0-9+/]+={0,2}$/.test(encoded) ? Buffer.from(encoded, "base64") : null;
-        const canonical = bytes?.toString("base64") === encoded;
+        const canonical = bytes !== null && bytes.toString("base64") === encoded;
         if (!canonical || !bytes.length || bytes.length % 2) out.push({ name: "__opencadre_opaque_shell__", args: [] });
         else out.push(...psCommands(bytes.toString("utf16le"), depth + 1));
       }
@@ -531,6 +580,186 @@ const PS_CHECKS = {
   "cmd-tree-delete": (cmds) => cmds.some((c) => ((c.name === "rd" || c.name === "rmdir") && c.args.includes("/s"))
     || ((c.name === "del" || c.name === "erase") && c.args.some((a) => a === "/s" || a === "/f"))),
   "disk-destroy": (cmds) => cmds.some((c) => ["format-volume", "clear-disk", "initialize-disk", "remove-partition"].includes(c.name)),
+};
+
+// --- Rules that read a command's words ---------------------------------------------------------------
+//
+// A pattern over the joined text only finds a flag where it expects one: right after the program, in one spelling. So
+// `rm -rfv`, `git reset HEAD~1 --hard`, `git -C "my repo" push --force` and `kubectl -n prod delete` matched nothing.
+// These checks read each simple command as a list of words instead, options and subcommand told apart the way the tool
+// itself does. They add to the patterns and never replace them.
+//
+// The program is looked for at every position, not only the first, so a wrapper (`sudo -u root rm …`, `xargs rm …`,
+// `find … -exec rm …`) needs no list of its own. That errs toward asking, as the patterns do.
+
+/** The program named by the word at `i`. Past the first word, one holding spaces is text (a commit message), not a path. */
+const programAt = (argv, i) => (i === 0 || !/\s/.test(argv[i]) ? commandName(argv[i]) : "");
+
+// A program that runs another command line handed to it as one word: `bash -c "…"`, `ssh host "…"`, `eval "…"`.
+const RUNS_A_STRING = new Set(["bash", "sh", "zsh", "dash", "ksh", "eval", "ssh", "su", "wsl", "cmd", "powershell", "pwsh"]);
+const shellAt = (argv) => argv.findIndex((_, i) => RUNS_A_STRING.has(programAt(argv, i)));
+
+/** The parts of a script that are commands: its text without comments, heredoc bodies and `$(…)`, then each `$(…)` and
+ * each heredoc body a shell reads, on its own. An apostrophe in a comment or a body ("# don't …") otherwise opens a quote
+ * that hides the lines after it. A script written to a file by a heredoc and run later is not followed. */
+const MAX_NESTING = 50;
+function commandText(text, depth = 0) {
+  return readCommandText(text, 0, depth, false).parts;
+}
+/** Reads from `start` to the end of the text or, `inSubstitution`, to the `)` that closes it. */
+function readCommandText(text, start, depth, inSubstitution) {
+  const inner = [];
+  let out = "";
+  let lineStart = 0; // where the current line begins in `out`
+  let quote = null;
+  let openParens = 0;
+  let heredocs = [];
+  let i = start;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\" && quote !== "'" && i + 1 < text.length) { out += c + text[++i]; continue; }
+    if (quote !== "'" && depth < MAX_NESTING && text.startsWith("$(", i)) {
+      // Quotes inside it are its own, also when it sits in a quoted string: "$(printf "fix #12")".
+      const arithmeticEnd = text.startsWith("$((", i) ? text.indexOf("))", i) : -1;
+      if (arithmeticEnd >= 0) i = arithmeticEnd + 1;
+      else {
+        const { parts, end } = readCommandText(text, i + 2, depth + 1, true);
+        inner.push(...parts);
+        i = end;
+      }
+      out += "$()";
+      continue;
+    }
+    if (quote) { if (c === quote) quote = null; out += c; continue; }
+    if (c === "'" || c === '"') { quote = c; out += c; continue; }
+    if (c === "#" && (i === start || /[\s;&|()]/.test(text[i - 1]))) {
+      const end = text.indexOf("\n", i);
+      i = (end < 0 ? text.length : end) - 1;
+      continue;
+    }
+    if (inSubstitution && c === "(") openParens++;
+    if (inSubstitution && c === ")" && openParens-- === 0) break;
+    if (text.startsWith("<<<", i)) { out += "<<<"; i += 2; continue; }
+    const heredoc = c === "<" && /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s;&|<>()'"]+))/.exec(text.slice(i, i + 200));
+    if (heredoc) {
+      heredocs.push({ word: heredoc[2] ?? heredoc[3] ?? heredoc[4], tabs: heredoc[1] === "-" });
+      out += heredoc[0];
+      i += heredoc[0].length - 1;
+      continue;
+    }
+    out += c;
+    if (c !== "\n") continue;
+    const readByShell = heredocs.length > 0 && shellNormalize(out.slice(lineStart)).commands.some((argv) => shellAt(argv) >= 0);
+    let at = i + 1;
+    for (const { word, tabs } of heredocs) {
+      let end = at;
+      for (;;) {
+        const newline = text.indexOf("\n", end);
+        const line = text.slice(end, newline < 0 ? text.length : newline).replace(/\r$/, "");
+        if ((tabs ? line.replace(/^\t+/, "") : line) === word) {
+          if (readByShell && depth < MAX_NESTING) inner.push(...commandText(text.slice(at, end), depth + 1));
+          at = newline < 0 ? text.length : newline + 1;
+          break;
+        }
+        if (newline < 0) break; // never closed, so what follows is still read as commands
+        end = newline + 1;
+      }
+    }
+    heredocs = [];
+    i = at - 1;
+    lineStart = out.length;
+  }
+  return { parts: [out, ...inner], end: i };
+}
+
+/** Every simple command in a script, as words, including those it hands to another shell (to a small fixed depth). */
+function commandsIn(text, depth = 0) {
+  return commandText(text).flatMap((part) => shellNormalize(part).commands).flatMap((argv) => [argv, ...nestedCommands(argv, depth)]);
+}
+function nestedCommands(argv, depth = 0) {
+  const shell = depth < 3 ? shellAt(argv) : -1;
+  return shell < 0 ? [] : argv.slice(shell + 1).filter((word) => /\s/.test(word)).flatMap((word) => commandsIn(word, depth + 1));
+}
+
+/** The first word that is not an option, with what comes before and after it. `takesValue` says whether an option
+ * written without `=` uses up the next word. */
+function subcommand(args, takesValue) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) return { name: arg.toLowerCase(), before: args.slice(0, i), rest: args.slice(i + 1) };
+    if (!arg.includes("=") && takesValue(arg)) i++;
+  }
+  return { name: null, before: args, rest: [] };
+}
+/** The options of a command: everything up to a bare `--`. */
+const optionsOf = (args) => (args.includes("--") ? args.slice(0, args.indexOf("--")) : args).filter((a) => a.startsWith("-"));
+/** `--force`, or a shortened form the tool still accepts (`--forc`), at least `min` letters long. */
+const isLong = (arg, name, min = 1) => arg.length >= min + 2 && `--${name}`.startsWith(arg.toLowerCase());
+const runs = (commands, programs, test) => commands.some((argv) => argv.some((_, i) => programs.includes(programAt(argv, i)) && test(argv.slice(i + 1), argv.slice(0, i))));
+
+const GIT_VALUE_OPTIONS = new Set(["-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"]);
+const gitCommand = (args) => subcommand(args, (o) => GIT_VALUE_OPTIONS.has(o.toLowerCase()));
+const runsGit = (commands, name, test) => runs(commands, ["git"], (args) => {
+  const git = gitCommand(args);
+  return git.name === name && test(git.rest);
+});
+
+/** A push, reset or clean in a repository other than `here`: `git -C dir` for another folder, `--git-dir`,
+ * `--work-tree` or their environment variables. PowerShell words arrive lowercased, so there `-c dir` is told from
+ * `-c name=value`. */
+const actsOnAnotherRepo = (commands, here) => commands.some((argv) => argv.some((_, i) => {
+  if (programAt(argv, i) !== "git") return false;
+  const { name, before } = gitCommand(argv.slice(i + 1));
+  if (!["push", "reset", "clean"].includes(name)) return false;
+  if (before.some((o) => /^--(git-dir|work-tree)(=|$)/i.test(o)) || argv.slice(0, i).some((w) => /^GIT_(DIR|WORK_TREE)=/i.test(w))) return true;
+  const windows = process.platform === "win32";
+  const home = resolvePath(here); // the same spelling (separators) as the resolved -C path below
+  const dir = before.reduce((from, o, at) => {
+    const value = before[at + 1] ?? "";
+    if (o !== "-C" && !(o === "-c" && !value.includes("="))) return from;
+    return resolvePath(from, windows ? value.replace(/^\/([a-z])(?=\/|$)/i, "$1:/") : value); // Git Bash writes C:\ as /c/
+  }, home);
+  return windows ? dir.toLowerCase() !== home.toLowerCase() : dir !== home;
+}));
+
+// kubectl, aws and docker: nearly every global option takes a value, so the ones that do not are listed.
+const takesValueExcept = (...flags) => (option) => option !== "--" && !flags.includes(option.toLowerCase()) && (option.startsWith("--") || option.length === 2);
+const KUBECTL_TAKES_VALUE = takesValueExcept("--insecure-skip-tls-verify", "--match-server-version", "--disable-compression", "--warnings-as-errors", "--help");
+const AWS_TAKES_VALUE = takesValueExcept("--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request", "--no-cli-pager", "--cli-auto-prompt", "--no-cli-auto-prompt");
+const DOCKER_TAKES_VALUE = takesValueExcept("-d", "--debug", "--tls", "--tlsverify", "--all-resources", "--compatibility", "--dry-run", "--verbose");
+
+const composeDownVolumes = (args) => {
+  const compose = subcommand(args, DOCKER_TAKES_VALUE);
+  return compose.name === "down" && !compose.before.includes("--dry-run") && compose.rest.some((a) => /^(-v|--volumes)(=true)?$/i.test(a));
+};
+
+const ARGV_CHECKS = {
+  // Only rm's own short options count as a cluster, so PowerShell's `rm -Force file` is not read as -f -r. `git rm`
+  // and a package manager's `rm` are other commands.
+  "rm-rf": (commands) => runs(commands, ["rm"], (args, before) => {
+    const isUserName = /^(-u|--user)$/.test(before.at(-2) ?? ""); // `sudo -u git rm …` is still rm
+    if (!isUserName && /^(git|npm|pnpm|yarn|bun|docker|podman)$/.test(commandName(before.at(-1) ?? ""))) return false;
+    const options = optionsOf(args);
+    const short = (letters) => options.some((o) => /^-[rRfiIvdPWx]+$/.test(o) && letters.test(o));
+    return (short(/r/i) || options.some((o) => isLong(o, "recursive"))) && (short(/f/) || options.some((o) => isLong(o, "force")));
+  }),
+  // A `+` in front of a refspec forces that ref, the same as --force does for all of them.
+  "force-push": (commands) => runsGit(commands, "push", (args) => args.some((a) => /^\+\S/.test(a))
+    || optionsOf(args).some((o) => /^--force(-w[a-z-]*)?(=|$)/i.test(o) || /^-[vqnudt46]*f/i.test(o))),
+  "git-reset-hard": (commands) => runsGit(commands, "reset", (args) => optionsOf(args).some((o) => isLong(o, "hard", 2))),
+  "git-clean": (commands) => runsGit(commands, "clean", (args) => optionsOf(args).some((o) => isLong(o, "force") || /^-[dqnxi]*f/i.test(o))),
+  "find-delete": (commands) => runs(commands, ["find"], (args) => args.includes("-delete")),
+  terraform: (commands) => runs(commands, ["terraform"], (args) => ["apply", "destroy"].includes(subcommand(args, () => false).name)),
+  "kubectl-delete": (commands) => runs(commands, ["kubectl"], (args) => subcommand(args, KUBECTL_TAKES_VALUE).name === "delete"),
+  "s3-recursive-delete": (commands) => runs(commands, ["aws"], (args) => {
+    const service = subcommand(args, AWS_TAKES_VALUE);
+    return service.name === "s3" && subcommand(service.rest, AWS_TAKES_VALUE).name === "rm" && args.includes("--recursive") && !args.includes("--dryrun");
+  }),
+  "compose-down-volumes": (commands) => runs(commands, ["docker-compose"], composeDownVolumes)
+    || runs(commands, ["docker"], (args) => {
+      const docker = subcommand(args, DOCKER_TAKES_VALUE);
+      return docker.name === "compose" && composeDownVolumes(docker.rest);
+    }),
 };
 
 // A PowerShell command whose invoked program cannot be known ahead of time. In PowerShell `$x = …` is
@@ -593,11 +822,11 @@ function branchOnDisk(cwd) {
 }
 
 /** A branch-aware rule is exempt when we're on an unprotected branch and the
- * command doesn't name a protected one (e.g. `git push --force origin main`). */
+ * command doesn't name a protected one (e.g. `git push --force origin main`, or `git push origin +main`). */
 function branchExempt(command, cwd, protectedBranches) {
   const exempt = (branch) => {
     if (!branch || branch === "HEAD" || protectedBranches.includes(branch)) return false;
-    return !protectedBranches.some((b) => new RegExp(String.raw`(^|[\s:/])${b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\s|$)`).test(command));
+    return !protectedBranches.some((b) => new RegExp(String.raw`(^|[\s:/+])${b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\s|$)`).test(command));
   };
   // The branch is read from disk first, which saves starting git (about 60 ms on Windows). The disk reader gives git's
   // own answer whenever git opens the repository, and git refusing it (safe.directory ownership, an unknown extension,
@@ -990,7 +1219,13 @@ const SHELL = ["powershell", "posix"].includes(process.env.OPENCADRE_GATE_SHELL)
 // One view per version of the line (typed shell input may have several); a rule matches if it matches any of them.
 const views = (typedJudged ?? [command]).map((text) => {
   const normalized = shellNormalize(SHELL === "powershell" ? psStripComments(text) : text);
-  return { resolved: normalized.text, dynamic: SHELL === "powershell" ? psDynamic(text) : normalized.dynamicCommand, ps: psCommands(text) };
+  const ps = psCommands(text);
+  const posix = commandsIn(SHELL === "powershell" ? psStripComments(text) : text);
+  // In PowerShell a backslash is part of a path, not an escape, so its own reading of the words is judged as well, and is
+  // the one to trust about paths. A backtick at the end of a line only continues it.
+  const native = SHELL === "powershell" ? ps.map((c) => [c.name, ...c.args.filter((a) => !/^[\r\n]+$/.test(a))]) : posix;
+  const commands = SHELL === "powershell" ? [...posix, ...native] : posix;
+  return { resolved: normalized.text, dynamic: SHELL === "powershell" ? psDynamic(text) : normalized.dynamicCommand, ps, commands, native };
 });
 const resolvedCommand = views[0].resolved;
 // The Windows-native destructive checks run in BOTH shells: a POSIX command can hand one to PowerShell
@@ -1001,11 +1236,13 @@ const resolvedCommand = views[0].resolved;
 // their pattern field is a placeholder (see DEFAULT_RULES above) -- they match on the precomputed
 // dynamicCommand flag instead.
 // `psCheck` rules (the Windows-native ones) match on the parsed PowerShell/cmd commands the same way.
+// `argvCheck` rules match on their pattern OR on the command's words (ARGV_CHECKS above).
 // Defined before the config is read, so a crash while reading it still classifies with the built-in rules (`failure`).
-const matches = (r) => (r.typedEdit ? typedEditing
+const matchesPattern = (r) => (r.typedEdit ? typedEditing
   : views.some((v) => (r.dynamic ? v.dynamic
     : r.psCheck ? Boolean(PS_CHECKS[r.psCheck]?.(v.ps))
     : !!safeRegex(r.pattern)?.test(v.resolved))));
+const matches = (r) => matchesPattern(r) || views.some((v) => Boolean(ARGV_CHECKS[r.argvCheck]?.(v.commands)));
 failure.matches = matches;
 
 const cfg = loadConfig(cwd);
@@ -1022,14 +1259,20 @@ failure.risky = true;
 /** What one mode and set of knobs does with this command: pass, notify, or ask (with its fallbacks). */
 function plan(mode, knobs) {
   if (mode === "off") return { action: "pass", rank: 0 };
-  const matched = knobs.rules.find(matches);
+  // The exemption is about the branch checked out HERE, so it says nothing about a repository git was pointed at instead.
+  // resolvedCommand, not the raw text: an obfuscated `git push --force origin ma''in` should still be recognized as
+  // naming the protected branch, the same way the rules see the flag.
+  let exempt;
+  const isExempt = (r) => Boolean(r.branchAware) && (exempt ??= mode !== "strict" && commandDirInside
+    && !views.some((v) => actsOnAnotherRepo(v.native, commandDir)) && branchExempt(resolvedCommand, commandDir, knobs.protectedBranches));
+  // An exempt rule is skipped, not the end of the search: `git clean -f && terraform destroy` is still a terraform destroy.
+  // Patterns go first, so a command they already held keeps its category, and with it the standing approvals that apply.
+  const firstRule = (test) => knobs.rules.find((r) => test(r) && !isExempt(r));
+  const matched = firstRule(matchesPattern) ?? firstRule(matches);
   if (!matched) return { action: "pass", rank: 0 };
   const allow = [...(knobs.useDefaultAllowlist && mode !== "strict" ? DEFAULT_ALLOW : []), ...knobs.allow];
   // Typed shell input is never allowlisted: what it runs depends on what was typed before it.
   if (!matched.typedEdit && typedJudged === null && allow.some((a) => typeof a === "string" && safeRegex(a)?.test(command))) return { action: "pass", rank: 0 };
-  // resolvedCommand here too: an obfuscated `git push --force origin ma''in` should still be
-  // recognized as naming the protected branch, the same way the rule above sees the flag.
-  if (matched.branchAware && mode !== "strict" && commandDirInside && branchExempt(resolvedCommand, commandDir, knobs.protectedBranches)) return { action: "pass", rank: 0 };
   if (mode === "notify") return { action: "notify", rank: 1, matched };
   const strict = mode === "strict";
   return {

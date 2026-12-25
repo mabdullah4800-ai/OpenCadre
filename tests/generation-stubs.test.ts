@@ -269,7 +269,9 @@ describe("a working stub IS its generation's module", () => {
 
   it("every executed entry still runs its main path through the stub (the gate answers a real payload)", async () => {
     // A healthy install: the gate reads stdin and argv through the stub and answers in Cursor's dialect.
-    const r = await run(path.join(bin, "opencadre-approval-gate.mjs"), ["--client", "cursor"], PAYLOAD, {
+    // It names a project folder: with none, the gate blocks before it asks the hub.
+    const payload = JSON.stringify({ ...JSON.parse(PAYLOAD), workspacePaths: [home] });
+    const r = await run(path.join(bin, "opencadre-approval-gate.mjs"), ["--client", "cursor"], payload, {
       ...envFor(home), OPENCADRE_GATE_MODE: "strict", OPENCADRE_URL: "http://127.0.0.1:9", OPENCADRE_KEY: "test-not-a-key", OPENCADRE_POLICY_TIMEOUT_MS: "500",
     });
     expect(JSON.parse(r.out).permission).toBe("deny");
