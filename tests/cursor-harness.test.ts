@@ -371,6 +371,9 @@ describe("Cursor, installed by connect, against a real hub", { timeout: 120_000 
     symlinkSync(bin, link, "junction");
     writeFileSync(mcpFile, JSON.stringify({ mcpServers: { "opencadre-project": server(path.join(link, "opencadre-mcp.mjs")) } }));
     expect(verifyStamp(credential, await call())).toEqual({ ok: true, sessionId: "conv-prec" });
+    symlinkSync(bin, path.join(root, "bin-link"), "junction");
+    writeFileSync(mcpFile, JSON.stringify({ mcpServers: { "opencadre-project": server("bin-link/opencadre-mcp.mjs") } }));
+    expect(await call(), "a relative proxy path").toBeUndefined();
     // And a project with no OpenCadre server at all is stamped too: nothing to defer to.
     writeFileSync(mcpFile, JSON.stringify({ mcpServers: { github: { command: "gh-mcp" } } }));
     expect(verifyStamp(credential, await call())).toEqual({ ok: true, sessionId: "conv-prec" });

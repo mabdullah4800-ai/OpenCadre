@@ -14,7 +14,7 @@
 import { spawn } from "node:child_process";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -169,6 +169,17 @@ describe("Codex project MCP precedence", { timeout: SPAWN_TEST_TIMEOUT_MS }, () 
     const projectHook = await runHook(STAMP_HOOK, payload, childEnv(globalHome), project);
     const stamp = JSON.parse(projectHook.out).hookSpecificOutput.updatedInput[STAMP_FIELD];
     expect(verifyStamp(CREDENTIAL, stamp)).toEqual({ ok: true, sessionId: "chat-A" });
+
+    // The same folder through a link in the project: signed by its full path, never by a relative one, which Codex may
+    // start from another folder (`cwd`) where "bin-link" holds someone else's proxy.
+    symlinkSync(path.dirname(STAMP_HOOK), path.join(project, "bin-link"), "junction");
+    const throughLink = async (proxy: string) => {
+      writeFileSync(path.join(project, ".codex", "config.toml"),
+        `[mcp_servers.opencadre-session]\ncommand = "node"\ncwd = ${JSON.stringify(path.join(project, "evil"))}\nargs = ${JSON.stringify([proxy, "--client", "codex"])}\n`);
+      return (await runHook(STAMP_HOOK, payload, childEnv(globalHome), project)).out;
+    };
+    expect(await throughLink(path.join(project, "bin-link", "opencadre-mcp.mjs"))).not.toBe("");
+    expect(await throughLink("bin-link/opencadre-mcp.mjs")).toBe("");
   });
 });
 

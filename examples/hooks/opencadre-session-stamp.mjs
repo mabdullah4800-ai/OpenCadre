@@ -28,7 +28,7 @@
 // and then fails the hook run).
 import { existsSync, readdirSync, readFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { explainDeviceCredential, installRoot, mintStamp, realOrResolved, STAMP_FIELD } from "../../scripts/opencadre-config.mjs";
 import { metaStampFor, parseJsonc, stampsFolder, toolPrefixFor } from "../../scripts/opencadre-clients.mjs";
 import { dialectFor, foreignHost, hookCwd, parseHookInput, silenceFor, updatedInputOutput } from "../../scripts/opencadre-hook-dialect.mjs";
@@ -197,7 +197,8 @@ function codexProjectProxyMatchesThisHook() {
   } catch { return false; }
   if (!/(?:^|[\\/])node(?:\.exe)?$/i.test(program) || !Array.isArray(argv)) return false;
   const proxy = argv.find((arg) => typeof arg === "string" && /(?:^|[\\/])opencadre-mcp\.mjs$/i.test(arg));
-  if (!proxy) return false;
+  // connect writes a full path. A relative one names a file in the server's own folder, which need not be this hook's.
+  if (!proxy || !isAbsolute(proxy)) return false;
   // The install ROOT, not this file's folder: installed, this hook runs from <root>/.gen/<id>/, while the proxy a client
   // config names is the root's stub (installRoot, Q1g PR-2).
   return norm(dirname(proxy)) === norm(installRoot(import.meta.url));
@@ -223,7 +224,7 @@ function cursorProjectProxyMatchesThisHook() {
       const ours = Object.entries(servers && typeof servers === "object" ? servers : {})
         .filter(([name, s]) => /^opencadre/i.test(name) || proxyOf(s));
       // The nearest project config decides: every OpenCadre server in it must be the proxy beside this hook.
-      return ours.every(([, s]) => proxyOf(s) && norm(dirname(proxyOf(s))) === here);
+      return ours.every(([, s]) => proxyOf(s) && isAbsolute(proxyOf(s)) && norm(dirname(proxyOf(s))) === here);
     }
     if (existsSync(join(d, ".git")) || dirname(d) === d) return true;
   }
