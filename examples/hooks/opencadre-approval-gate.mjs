@@ -1775,7 +1775,8 @@ let policyRead = false;
 const OPEN_SEAT_WHEN_RISKY = gateClient === "copilot" || gateClient === "windsurf"
   || (!REPORT && gateClient === "codex" && typeof gateSessionId === "string" && gateSessionId.trim() !== "" && stampActive({ client: "codex" }));
 let seatOpened = false;
-/** The mode the hub named before a seat was opened: if the request as that seat then fails, this is the last mode read. */
+/** The mode the hub named before a seat was opened: if the request as that seat then fails, this is the last mode read.
+ * It is saved too, for later runs; this copy still holds when the cache cannot be written. */
 let modeHeard = null;
 
 function projectKey() {
@@ -1803,6 +1804,14 @@ async function hubMode() {
   const project = projectOf();
   const cacheKey = `${base} ${project}`;
   const cached = () => modeHeard ?? (MODES.includes(readCache()[cacheKey]?.mode) ? readCache()[cacheKey].mode : "off");
+  const saveMode = (mode) => {
+    try {
+      mkdirSync(join(cacheFile, ".."), { recursive: true });
+      writeFileSync(cacheFile, JSON.stringify({ ...readCache(), [cacheKey]: { mode, at: new Date().toISOString() } }, null, 2));
+    } catch {
+      // The cache only matters while the hub is unreachable; a read-only home still gets the fresh mode.
+    }
+  };
   const deviceCacheKey = `${cacheKey} ${hub.headers?.[PROJECT_HEADER] ?? ""}`;
   let res;
   try {
@@ -1851,7 +1860,7 @@ async function hubMode() {
         if (opened.key && opened.headers) {
           delete headers[RESOLVE_ONLY_HEADER];
           Object.assign(headers, opened.headers);
-          if (MODES.includes(unseated?.policy?.mode)) modeHeard = unseated.policy.mode;
+          if (MODES.includes(unseated?.policy?.mode)) saveMode(modeHeard = unseated.policy.mode);
           return hubMode();
         }
       }
@@ -1883,12 +1892,7 @@ async function hubMode() {
     if (REPORT) return cached();
     emit("deny", "OpenCadre approval gate: the workspace clearance policy could not be read (malformed response), so this command is blocked (fail closed). Ask the user before trying another way.");
   }
-  try {
-    mkdirSync(join(cacheFile, ".."), { recursive: true });
-    writeFileSync(cacheFile, JSON.stringify({ ...readCache(), [cacheKey]: { mode, at: new Date().toISOString() } }, null, 2));
-  } catch {
-    // The cache only matters while the hub is unreachable; a read-only home still gets the fresh mode.
-  }
+  saveMode(mode);
   policyRead = !unseated;
   return mode;
 }
