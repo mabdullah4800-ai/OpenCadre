@@ -60,7 +60,7 @@ const bearer = (auth) => (typeof auth === "string" ? auth.match(/^\s*Bearer\s+(\
 // Without this, a named-agent override configured for a project under a symlinked path silently never
 // matches, and the fail-closed guarantee (docs/design/SESSION_MODEL.md) falls through instead of holding.
 // Falls back to the lexical form when the path doesn't exist yet (nothing to resolve against).
-function realOrResolved(p) {
+export function realOrResolved(p) {
   const resolved = resolve(p);
   try {
     return realpathSync.native(resolved);
@@ -1177,6 +1177,10 @@ const alive = (pid) => {
   }
 };
 
+/** The full path of a system tool. A tool can start its MCP servers and hooks with a PATH that leaves out the system
+ * folders, and then the bare name is not found. */
+export const systemTool = (name) => ["/bin", "/usr/bin", "/usr/sbin"].map((dir) => `${dir}/${name}`).find((file) => existsSync(file)) ?? name;
+
 /** Visits the process `pid` and up to `depth - 1` of its ancestors, nearest first, as { pid, ppid, line, argv? }, until
  * `visit` returns true. `line` is the command line; `argv` is the exact argument list where the platform keeps one
  * (Linux /proc), so a prompt with spaces is not split into flags. One PowerShell call on Windows (its output read as
@@ -1204,7 +1208,7 @@ function walkAncestors(pid, depth, visit, platform = process.platform) {
         const argv = readFileSync(`/proc/${current}/cmdline`, "utf8").split("\0").filter(Boolean);
         entry = { pid: current, ppid, line: argv.join(" "), argv };
       } else {
-        const r = spawnSync("ps", ["-o", "ppid=,args=", "-p", String(current)], { encoding: "utf8", timeout: 3000, windowsHide: true });
+        const r = spawnSync(systemTool("ps"), ["-o", "ppid=,args=", "-p", String(current)], { encoding: "utf8", timeout: 3000, windowsHide: true });
         const m = /^\s*(\d+)\s+(.*)$/.exec(String(r.stdout ?? "").trim());
         if (!m) return;
         entry = { pid: current, ppid: Number(m[1]), line: m[2] };
@@ -1288,7 +1292,7 @@ function processCwd(pid, platform = process.platform) {
   try {
     if (platform === "linux") return realpathSync(`/proc/${Number(pid)}/cwd`);
     if (platform === "darwin") {
-      const r = spawnSync("lsof", ["-a", "-p", String(Number(pid)), "-d", "cwd", "-Fn"], { encoding: "utf8", timeout: 3000, windowsHide: true });
+      const r = spawnSync(systemTool("lsof"), ["-a", "-p", String(Number(pid)), "-d", "cwd", "-Fn"], { encoding: "utf8", timeout: 3000, windowsHide: true });
       const line = String(r.stdout ?? "").split("\n").find((l) => l.startsWith("n"));
       return line ? line.slice(1) : null;
     }
@@ -1305,7 +1309,7 @@ export function antigravityHostWorkspace({ from = process.ppid, platform = proce
   const agy = tree.find(isAgy);
   const folder = agy ? cwdOf(agy.pid) : null;
   const root = folder && resolve(folder) === resolve(folder, "..");
-  return { folder: folder && !root && resolve(folder) !== resolve(home) && existsSync(folder) ? folder : null };
+  return { folder: folder && !root && realOrResolved(folder) !== realOrResolved(home) && existsSync(folder) ? folder : null };
 }
 
 /** The workspace folder of an Antigravity conversation, or null when it cannot be told (see above). */

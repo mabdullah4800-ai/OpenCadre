@@ -9,7 +9,7 @@ import { parseJsonConfig, readText } from "./files.mjs";
 // key written here must match that canonical form -- otherwise a freshly-connected --project entry
 // would never be found again, and a second connect from the same folder would create a duplicate key
 // instead of reusing the first. Falls back to the lexical form when the path doesn't exist yet.
-function realOrResolved(p) {
+export function realOrResolved(p) {
   const resolved = resolve(p);
   try {
     return realpathSync.native(resolved);

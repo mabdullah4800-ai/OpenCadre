@@ -52,7 +52,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { ASK_USAGE, parseAsk, runAsk } from "../lib/ask.mjs";
-import { CLIENTS, claudeExecutable, detectClients, findOnPath, hasConfigWriter, planClientConfig, readExistingServer } from "../lib/clients.mjs";
+import { CLIENTS, claudeExecutable, detectClients, findOnPath, hasConfigWriter, planClientConfig, readExistingServer, realOrResolved } from "../lib/clients.mjs";
 import { planInboxSetup, planInboxSkill, planSessionInboxSetup, planSessionInboxSkill, copyToClipboardHint } from "../lib/codex-app.mjs";
 import { DEFAULT_HUB, fetchCliManifest, runDoctor, updateCheck } from "../lib/doctor.mjs";
 import { writeWithBackup } from "../lib/files.mjs";
@@ -69,6 +69,8 @@ import {
 import { hubCall, projectHeaders, projectIdentity, resolveHub, runSessionCommand, SESSION_COMMANDS, SESSION_USAGE, syncProjectAllowlist } from "../lib/session.mjs";
 
 const USAGE = `usage: opencadre connect --code oc_XXXXXXXXXX [--hub URL] [--client auto|${CLIENTS.join("|")}] [--project DIR] [--replace] [--dry-run] [--verbose]\n       opencadre connect --code ocd_XXXXXXXXXX [--hub URL] [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]\n       opencadre connect [--client auto|${DEVICE_CLIENTS.join("|")}] [--dry-run] [--verbose]   (re-run setup on a connected computer)\n       opencadre connect --upgrade [--hub URL] [--force] [--dry-run] [--offline] [--verbose]   (install this CLI's helpers, verified against the hub, and bring every connected tool's OpenCadre config current)\n       opencadre doctor --client <tool> [--home DIR]   (one tool: reports the launch gate's capabilities)\n       opencadre update [--status | --check [--hub URL] | --policy notify|off] [--home DIR]   (this computer's update policy, and a manual check against the hub)\n       ${ASK_USAGE}\n       ${SESSION_USAGE}`;
+/** Whether two paths are the same folder, also when one of them goes through a link. */
+const sameFolder = (a, b) => realOrResolved(a).toLowerCase() === realOrResolved(b).toLowerCase();
 const LABELS = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", cursor: "Cursor", antigravity: "Antigravity", gemini: "Gemini CLI", grok: "Grok Build", opencode: "OpenCode", qwen: "Qwen Code", amp: "Amp", kilo: "Kilo Code", cline: "Cline", devin: "Devin", droid: "Factory Droid", crush: "Crush", vibe: "Mistral Vibe", goose: "Goose", copilot: "Copilot CLI", windsurf: "Windsurf", reasonix: "Reasonix" };
 // Overridable so tests can exercise a hub that never answers without waiting 30 s.
 const TIMEOUT_MS = Number(process.env.OPENCADRE_CONNECT_TIMEOUT_MS) || 30_000;
@@ -906,7 +908,7 @@ async function connectMachine(opts) {
   const claudePlans = tools.includes("claude-code") && { server: planSessionServer({ home, proxyPath, client: "claude-code" }), hooks: planSessionHooks({ home, client: "claude-code", ...hookPaths }) };
   const codexPlan = tools.includes("codex") && planCodexSessionServer({ home, proxyPath });
   const opencodePlan = tools.includes("opencode") && planOpencodeSessionServer({ home, proxyPath });
-  const cursorProjectRoot = !opts.homeOverride && resolve(process.cwd()).toLowerCase() !== resolve(home).toLowerCase() ? process.cwd() : null;
+  const cursorProjectRoot = !opts.homeOverride && !sameFolder(process.cwd(), home) ? process.cwd() : null;
   const cursorPlans = tools.includes("cursor") && { server: planCursorSessionServer({ home, proxyPath }), project: cursorProjectRoot ? planCursorProjectServer({ projectRoot: cursorProjectRoot, proxyPath }) : null, rule: cursorProjectRoot ? planCursorProjectRule({ projectRoot: cursorProjectRoot }) : null, hooks: planSessionHooks({ home, client: "cursor", ...hookPaths }) };
   // One file holds Gemini's server and its hooks, so the dry run describes both from the server plan's file.
   const geminiPlan = tools.includes("gemini") && planGeminiSessionServer({ home, proxyPath });
@@ -1427,7 +1429,7 @@ async function main() {
   }
   if (opts.command === "doctor") {
     const cwd = process.cwd();
-    const cursorProject = opts.client === "cursor" && !opts.homeOverride && resolve(cwd).toLowerCase() !== resolve(opts.home).toLowerCase() && (existsSync(join(cwd, ".cursor")) || existsSync(join(cwd, ".git")));
+    const cursorProject = opts.client === "cursor" && !opts.homeOverride && !sameFolder(cwd, opts.home) && (existsSync(join(cwd, ".cursor")) || existsSync(join(cwd, ".git")));
     const { healthy, unmeasured, actionRequired, lines } = await runDoctor({ client: opts.client, home: opts.home, color: Boolean(process.stdout.isTTY), projectRoot: cursorProject ? cwd : null, cwd, env: process.env });
     console.log(lines.join("\n"));
     /**

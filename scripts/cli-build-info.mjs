@@ -56,9 +56,9 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { HELPERS, installTransform } from "../cli/lib/helpers.mjs";
 
@@ -383,6 +383,17 @@ export function walkFiles(dir, prefix = "") {
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
+/** Whether node was started with the module at `url`. Node gives a module its real path, while argv keeps the path as it
+ * was typed: in a folder reached through a link (/tmp and /var on macOS) the two differ, and a plain comparison made
+ * the script do nothing and exit 0. */
+export function isMain(url) {
+  try {
+    return Boolean(process.argv[1]) && realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(url));
+  } catch {
+    return false;
+  }
+}
+
 /** The official history of THIS checkout's helpers at HEAD, for a CLI run from a checkout (no build.json): the installer
  * (cli/lib/generations.mjs) asks for it only when it meets an untracked helper it must classify, so a plain connect pays
  * nothing. Null when git cannot answer (not a checkout, no git): every untracked differing file is then unknown. */
@@ -395,7 +406,7 @@ export function checkoutHistory({ root = fileURLToPath(new URL("../", import.met
 
 // CLI: `node scripts/cli-build-info.mjs provenance <ref>` prints the provenance JSON on stdout (scripts/deploy-vps.sh);
 // `node scripts/cli-build-info.mjs history` prints checkoutHistory() (cli/lib/generations.mjs, from a checkout).
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (isMain(import.meta.url)) {
   const [mode, ref] = process.argv.slice(2);
   if (mode === "history") {
     process.stdout.write(`${JSON.stringify(checkoutHistory())}\n`);

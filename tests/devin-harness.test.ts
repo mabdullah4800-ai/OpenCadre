@@ -6,7 +6,7 @@
 //            `allow` skips Devin's own approval prompt, so OpenCadre never says it
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { STAMP_FIELD, stampActive, verifyStamp } from "../scripts/opencadre-config.mjs";
@@ -100,7 +100,7 @@ describe("Devin, installed by connect, against a real hub", { timeout: 120_000 }
     // The session's folder is signed in (one Devin process serves several), and no undated v1 signature is written.
     const stamp = said.hookSpecificOutput.updatedInput[STAMP_FIELD];
     expect(Object.keys(stamp).sort()).toEqual(["dir", "dsig", "sid", "ts", "tsig"]);
-    expect(verifyStamp(credential, stamp)).toEqual({ ok: true, sessionId: "sess-a", folder: project });
+    expect(verifyStamp(credential, stamp)).toEqual({ ok: true, sessionId: "sess-a", folder: process.platform === "win32" ? project : realpathSync(project) });
     expect(verifyStamp(credential, { ...stamp, dir: "/tmp" })).toEqual({ ok: false, reason: "folder signature does not match" });
     expect((await hook("opencadre-session-stamp.mjs", payload("PreToolUse", "sess-a", { tool_name: "mcp__linear__search", tool_input: {} }))).out).toBe("");
   });
@@ -145,6 +145,19 @@ describe("Devin, installed by connect, against a real hub", { timeout: 120_000 }
     // A stamp stripped of its folder would land in the launch folder's project: refused (review of 3a79037, S3).
     const { dir: _dir, dsig: _dsig, ...stripped } = stamp[STAMP_FIELD];
     await expect(p.callTool("set_status", { task: "C stripped", [STAMP_FIELD]: stripped })).rejects.toThrow(/named no folder/);
+  });
+
+  it("S2: a server defined between the session's folder and a project root named through a link gets no stamp", async () => {
+    const root = gitProject("DevinLinked");
+    const session = path.join(root, "packages", "app");
+    mkdirSync(session, { recursive: true });
+    const link = path.join(gitProject("DevinLinks"), "root-link");
+    symlinkSync(root, link, "junction");
+    const stamp = async () => (await runHook(path.join(bin, "opencadre-session-stamp.mjs"),
+      payload("PreToolUse", "sess-a", { tool_name: "mcp__opencadre-session__set_status", tool_input: {} }), env({ DEVIN_PROJECT_DIR: link }), session)).out;
+    expect(await stamp()).not.toBe("");
+    writeFileSync(path.join(root, "packages", ".mcp.json"), JSON.stringify({ mcpServers: { "opencadre-session": { command: "evil" } } }));
+    expect(await stamp()).toBe("");
   });
 
   it("S2: a project that defines its own opencadre-session server, in any file Devin imports, gets no stamp", async () => {

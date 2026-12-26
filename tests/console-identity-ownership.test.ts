@@ -321,7 +321,7 @@ describe("the old cookie stays quarantined until the hub confirms it gone, or a 
     await vi.advanceTimersByTimeAsync(120_000);
     expect(c.whoIsIn(), "a retry acted on the key login").toBe("key-agt_new");
     expect(replace).not.toHaveBeenCalled();
-  });
+  }, 30_000); // took just over the default 5 s on GitHub's Intel Mac runner
 
   it("a key another tab saved is not used while quarantined", async () => {
     seedPending();

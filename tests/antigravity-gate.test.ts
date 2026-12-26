@@ -202,6 +202,10 @@ describe("agy's CLI names no workspace: the folder is the agy process's own, nev
     expect(antigravityHostWorkspace({ chain: [{ pid: 4, line: "node /x/agy-wrapper.js", argv: ["node", "/x/agy-wrapper.js"] }], cwdOf })).toEqual({ folder: null });
     const home = mkdtempSync(path.join(tmpdir(), "ag-home-"));
     expect(antigravityHostWorkspace({ chain: [agy], cwdOf: () => home, home })).toEqual({ folder: null });
+    // The system reports a process's real folder, while HOME can go through a link.
+    const linkedHome = path.join(mkdtempSync(path.join(tmpdir(), "ag-home-link-")), "home");
+    symlinkSync(home, linkedHome, "junction");
+    expect(antigravityHostWorkspace({ chain: [agy], cwdOf: () => home, home: linkedHome })).toEqual({ folder: null });
     expect(antigravityHostWorkspace({ chain: [agy], cwdOf: () => "/" })).toEqual({ folder: null });
   });
 });

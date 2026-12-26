@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { HELPERS, installedText, installManifestPath } from "../cli/lib/helpers.mjs";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -918,11 +918,17 @@ describe("opencadre connect --code ocd_ (connect a machine: every session gets i
     expect(devices.find((d) => d.deviceId === deviceId)).toMatchObject({ client: "auto", tools: ["claude-code", "codex", "cursor"] });
   }, 60_000);
 
-  it("keeps the global Cursor server when connect runs from the home folder", async () => {
-    const home = tempHome();
+  it.each(["its own path", "a link"])("keeps the global Cursor server when connect runs from the home folder, reached through %s", async (through) => {
+    let home = tempHome();
+    // A process's working folder is a real path, while HOME can go through a link (/var on macOS, a moved home folder).
+    const cwd = realpathSync(home);
+    if (through === "a link") {
+      home = path.join(tempHome(), "home-link");
+      symlinkSync(cwd, home, "junction");
+    }
     mkdirSync(path.join(home, ".cursor"), { recursive: true });
     const { code } = await newMachineCode("cursor");
-    const r = await run(CLI, ["connect", "--hub", hub, "--code", code, "--client", "cursor"], { HOME: home, USERPROFILE: home }, home);
+    const r = await run(CLI, ["connect", "--hub", hub, "--code", code, "--client", "cursor"], { HOME: home, USERPROFILE: home }, cwd);
     expect(r.err).toBe("");
     expect(r.code).toBe(0);
     const config = readJson(path.join(home, ".cursor", "mcp.json"));

@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HELPERS } from "../cli/lib/helpers.mjs";
-import { BUILD_FILE, collectBuildInfo, packedInputs, samePackPlusBuild, unresolvedImports } from "./cli-build-info.mjs";
+import { BUILD_FILE, collectBuildInfo, isMain, packedInputs, samePackPlusBuild, unresolvedImports } from "./cli-build-info.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 export const TARGET = "opencadre-cli.tgz";
@@ -107,7 +107,7 @@ export function packCli({ root = ROOT, out = join(ROOT, "dist", "cli"), npmPack 
 }
 
 // Run as a script (npm run build): the real npm pack, into --out or dist/cli.
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   try {
     packCli({ out: resolve(args.includes("--out") ? args[args.indexOf("--out") + 1] : join(ROOT, "dist", "cli")) });

@@ -216,7 +216,7 @@ describe("P3: a held name's keys are worked out once", () => {
     // The candidate, and the words and runs of words the reserved-word check reads it in; never the held names again.
     expect(worked).toBeGreaterThan(0);
     expect(worked).toBeLessThan(20);
-  });
+  }, 30_000); // 30,000 inserts take more than the default 5 s on GitHub's Intel Mac runners
 });
 
 // The Grok team's re-review of 1459a120 (R1-R5).

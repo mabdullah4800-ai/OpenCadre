@@ -13,7 +13,7 @@
 // with no .git above it (GIT_CEILING_DIRECTORIES stops git's upward search), then `node scripts/pack-cli.mjs`.
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpDir } from "./helpers/tmp.js";
 import { installedHash, provenanceFor, revisionHashes } from "../scripts/cli-build-info.mjs";
@@ -86,9 +86,12 @@ describe("pack without .git", () => {
     for (const hashes of Object.values(r.build.officialHistory)) expect(hashes).toEqual([]);
   }, 300_000);
 
-  it("control: the same pack in the checkout says provenance git, with HEAD", () => {
+  // In a folder reached through a link (/tmp on macOS) the script once did nothing and exited 0.
+  it("control: the same pack in the checkout, reached through a link, says provenance git, with HEAD", () => {
     const out = tmpDir("oc-deploy-pack-git-");
-    const r = spawnSync(process.execPath, [path.join(ROOT, "scripts", "pack-cli.mjs"), "--out", out], { encoding: "utf8" });
+    const link = path.join(tmpDir("oc-deploy-pack-link-"), "checkout");
+    symlinkSync(ROOT, link, "junction");
+    const r = spawnSync(process.execPath, [path.join(link, "scripts", "pack-cli.mjs"), "--out", out], { encoding: "utf8" });
     expect(r.status, r.stderr).toBe(0);
     const build = JSON.parse(tarEntry(readFileSync(path.join(out, "opencadre-cli.tgz")), "package/build.json")!.toString("utf8"));
     expect(build.provenance).toBe("git");

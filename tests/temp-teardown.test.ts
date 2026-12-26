@@ -201,6 +201,8 @@ describe("sweepStaleRunDirs", FS, () => {
     if (!(lstatSync(dir).birthtimeMs > 0)) ctx.skip(); // no birthtime on this filesystem
     const old = new Date(Date.now() - 3 * DAY_MS);
     utimesSync(dir, old, old); // mtime says stale; birthtime (now) says fresh
+    // macOS moves the birthtime back with an older mtime, so the two can't be told apart there.
+    if (lstatSync(dir).birthtimeMs <= old.getTime() + 1000) ctx.skip();
     expect(sweepStaleRunDirs(root, { isAlive: dead })).toEqual({ removed: 0, failed: 0 });
     expect(existsSync(dir)).toBe(true);
   });
