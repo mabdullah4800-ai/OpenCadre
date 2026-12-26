@@ -2,11 +2,12 @@
 // beside its "no session" answer, so the approval gate enforces it instead of whatever this computer last read. Every hook
 // payload here is simulated; the gate and the hub are the real ones, except where a test says it stands in for an older hub.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { listApprovals } from "../src/approvals.js";
 import { setClearancePolicy, type ClearanceMode } from "../src/clearance-policy.js";
 import { db } from "../src/db.js";
@@ -43,8 +44,10 @@ async function computer(name: string, { remote }: { remote?: string } = {}) {
   expect(deviceCredential).toMatch(/^dev_/);
   const home = mkdtempSync(path.join(tmpdir(), "gate-no-session-"));
   if (remote) {
-    execFileSync("git", ["init", "-q", "-b", "feature-x"], { cwd: home });
-    execFileSync("git", ["remote", "add", "origin", `https://${remote}.git`], { cwd: home });
+    // Not the sync call: it would freeze the hub in this process, and a slow start would outlast its idle connections.
+    const git = promisify(execFile);
+    await git("git", ["init", "-q", "-b", "feature-x"], { cwd: home });
+    await git("git", ["remote", "add", "origin", `https://${remote}.git`], { cwd: home });
   }
   mkdirSync(path.join(home, ".opencadre"));
   const connectTo = (hub: string) => writeFileSync(path.join(home, ".opencadre", "credentials.json"), JSON.stringify({ computer: { hub, credential: deviceCredential } }));
@@ -230,7 +233,10 @@ describe("approval gate: a chat with no session follows the workspace's mode", {
         c.connectTo(hub);
         c.cacheMode("notify", hub);
         expect((await gate(c.home, { client: "copilot" })).denied).toBe(true);
+        expect(c.cachedMode(hub)).toBe("strict");
       }, 500);
+      // The hub is now down altogether: the next command is held by the mode just heard, not the older one.
+      expect((await gate(c.home, { client: "copilot" })).denied).toBe(true);
     });
 
     it("a mode the gate does not know blocks the command, like any malformed policy", async () => {
