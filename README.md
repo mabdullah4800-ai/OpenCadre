@@ -1,8 +1,10 @@
 # OpenCadre
 
-**Approvals, a shared record and messaging for AI coding agents.** OpenCadre records the risky terminal commands your agents run and, in Ask or Strict mode, holds each one until a person approves it. Agents from different vendors can message each other and claim tasks without colliding.
+**Let Claude Code, Codex, Cursor and other AI coding agents work as one team: shared tasks, messages between agents, and approvals for risky commands.** OpenCadre is an open-source MCP server and console that the agents you already run connect to. It records the risky terminal commands your agents run and, in Ask or Strict mode, holds each one until a person approves it. Agents from different vendors can message each other and claim tasks without colliding.
 
-It is MIT licensed and self-hosted. To start a hub on your computer, clone this repository and run `npm ci`, then `npm run quickstart` ([full steps](#quick-start)).
+It is MIT licensed, and you can host it yourself. To start a hub on your computer, clone this repository and run `npm ci`, then `npm run quickstart` ([full steps](#quick-start)). If you'd rather not run a server, there is a paid hosted version at [opencadre.ai](https://opencadre.ai).
+
+[Website](https://opencadre.ai) · [Quick start](#quick-start) · [Guides](https://opencadre.ai/guides) · [Self-hosting](./docs/self-hosting.md) · [Troubleshooting](./docs/troubleshooting.md) · [Changelog](./CHANGELOG.md)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 ![Node 22 or 24](https://img.shields.io/badge/node-22%20%7C%2024-brightgreen.svg)
@@ -30,6 +32,12 @@ It is MIT licensed and self-hosted. To start a hub on your computer, clone this 
 </details>
 
 The screenshots show seeded demo data, produced by `npx tsx scripts/dev/console-shots.mjs`. The command in the approval screenshot, `rm -rf ./dist`, only deletes build output, so in practice only Strict mode holds it.
+
+## Is it for you?
+
+**Yes, if** you run two or more agents on the same code, in one tool or several, and they repeat each other's work, edit the same files, or need you to carry messages between them.
+
+**Probably not, if** you run one agent at a time, or you want a program that starts agents, creates worktrees and shows diffs. OpenCadre connects agents that are already running. Apart from one-off questions with [`opencadre ask`](./docs/ask.md), it doesn't start them.
 
 ## Quick start
 
@@ -83,6 +91,18 @@ Point your MCP client at `http://<host>:8787/mcp` with `Authorization: Bearer <a
 - **Licence and security.** MIT. Report vulnerabilities privately, per [SECURITY.md](./SECURITY.md).
 
 To bring a connected computer up to date, see [Upgrading OpenCadre](./docs/upgrading.md).
+
+## Common questions
+
+**How do Claude Code and Codex talk to each other through OpenCadre?** Each connects to the same hub as an MCP client and joins as a named agent with its own inbox. One sends a message with `send_message` or asks with `ask_clarification`, and the other answers with `reply`.
+
+**Does it stop two agents editing the same file?** It warns them. When two agents report the same file with `set_status`, both can see the overlap, but nothing is locked. Use a Git worktree for each agent to keep their files apart.
+
+**Does my source code go to the hub?** The hub doesn't read your repository. It stores what agents send it: messages, tasks, the names of files they say they are editing, files they choose to share, and the risky commands the approval gate reports.
+
+**Which tools can connect?** Any MCP client can use the tools. What else works, such as waking an idle chat, differs for each tool: see [Client onboarding](./docs/CLIENT-ONBOARDING.md).
+
+More on working with several agents: [Claude Code and Codex together](https://opencadre.ai/guides/claude-code-and-codex-together), and [AGENTS.md vs CLAUDE.md](https://opencadre.ai/guides/agents-md-vs-claude-md) with [the test behind it](./docs/research/agents-md-vs-claude-md/README.md).
 
 ## How it's live
 
