@@ -35,8 +35,8 @@
 //      OPENCADRE_HOOK_HOME (home holding .opencadre and the tool configs, default ~)
 import { CHAT_PROVEN_HEADER, clearHostHandoff, DEFER_SEAT_HEADER, SHARED_PROCESS_HEADER, explainDeviceCredential, folderAccess, heldSeats, hostFlags, isBillingReadOnly, locateHost, scopedSessionId, isProjectNotEnabled, PROJECT_HEADER, PROJECT_NAME_HEADER, resolveNamedAgent, resolveSessionId, sessionHeaders, stampActive, STAMP_FIELD, syncProjectAllowlist, verifyStamp, writeHostHandoff } from "./opencadre-config.mjs";
 import { isAbsolute, join } from "node:path";
-import { tmpdir } from "node:os";
-import { statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { readFileSync, statSync } from "node:fs";
 import { callMetaFor, callMetaRejectFor, hostHandoffFor, isStampless, initInstructionsFor, metaStampFor, pooledHostFor, sessionIdSourceFor, stampsFolder, toolPrefixFor } from "./opencadre-clients.mjs";
 
 const args = process.argv.slice(2);
@@ -481,6 +481,19 @@ async function relaySse(res) {
   if (buffer.trim()) flush(buffer);
 }
 
+/** The word `full` in ~/.opencadre/tool-list: every tool under its own name, for a person whose coding tool allows or
+ * blocks OpenCadre's tools one by one (docs/usage.md). A file, because connect rewrites this server's own entry, and the
+ * environment set there with it. PowerShell may save it as UTF-16, hence the bytes taken out. */
+function toolListHeader() {
+  try {
+    if (/^\W*full\W*$/.test(readFileSync(join(process.env.OPENCADRE_HOOK_HOME || homedir(), ".opencadre", "tool-list"), "latin1").replace(/[\0\xff\xfe\xef\xbb\xbf]/g, ""))) return { "x-opencadre-tools": "full" };
+  } catch { /* no such file: the short list */ }
+  return {};
+}
+const TOOL_LIST = toolListHeader();
+/** This computer's opt-out from update notices, read when a chat starts (`opencadre update --policy off`). */
+let updates = {};
+
 /** The client's own initialize request, kept so the hub session can be re-created after a hub restart. */
 let initializeBody;
 
@@ -504,6 +517,8 @@ async function openSession(sessionHeaders, why) {
         authorization: `Bearer ${device.credential}`,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
+        ...TOOL_LIST,
+        ...updates,
         ...sessionHeaders,
         ...(opened ? { "mcp-session-id": opened } : {}),
         ...(protocolVersion ? { "mcp-protocol-version": protocolVersion } : {}),
@@ -600,7 +615,10 @@ function reportBuildAtCheckpoint() {
 }
 async function forward(body, channel = null, retried = false) {
   if (body?.method === "initialize" || body?.method === "tools/call") reportBuildAtCheckpoint();
-  if (!Array.isArray(body) && body?.method === "initialize") initializeBody = body;
+  if (!Array.isArray(body) && body?.method === "initialize") {
+    initializeBody = body;
+    try { if ((await advisory())?.updatesOff()) updates = { "x-opencadre-updates": "off" }; } catch { /* unreadable policy: the default */ }
+  }
   let seatless = false;
   if (!channel && deferProcessSeat && !mcpSessionId) {
     if (hasToolCall(body)) {
@@ -629,6 +647,8 @@ async function forward(body, channel = null, retried = false) {
         authorization: `Bearer ${device.credential}`,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
+        ...TOOL_LIST,
+        ...updates,
         ...requestHeaders,
         ...(requestSession ? { "mcp-session-id": requestSession } : {}),
         ...(protocolVersion ? { "mcp-protocol-version": protocolVersion } : {}),

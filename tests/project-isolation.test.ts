@@ -96,7 +96,7 @@ async function call(method: string, route: string, caller: Caller | null, body?:
 
 async function mcp<T>(caller: Caller, run: (client: Client) => Promise<T>): Promise<T> {
   const client = new Client({ name: "project-isolation-test", version: "0.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: headersOf(caller) } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { ...headersOf(caller), "x-opencadre-tools": "full" } } }));
   try {
     return await run(client);
   } finally {

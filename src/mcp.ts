@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { ErrorCode, McpError, type ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { authenticateAgentKey, isPausedWorkspaceKey, type AuthedAgent } from "./auth.js";
-import { checkDeviceSession, checkDeviceWithoutSeat, clientLabel, DEFER_SEAT_HEADER, deviceRefusalResponse, isDeviceCredential, type DeviceRefusal } from "./devices.js";
+import { checkDeviceSession, checkDeviceWithoutSeat, CLIENT_HEADER, clientLabel, DEFER_SEAT_HEADER, deviceRefusalResponse, isDeviceCredential, type DeviceRefusal } from "./devices.js";
 import { mcpResource, oauthEnabled, verifyAccessToken, wwwAuthenticate } from "./oauth.js";
 import { PAUSED_ERROR } from "./kill-switch.js";
 import { readOnlyRefusal } from "./billing.js";
@@ -40,6 +40,7 @@ import { getGoals, setGoal, type GoalRecord } from "./goals.js";
 import { countNotedApprovals, decideApproval, listApprovalGrants, listApprovals, requestApproval, revokeApprovalGrant, waitForApproval, withdrawApproval } from "./approvals.js";
 import { can, roleFor } from "./permissions.js";
 import type { ApprovalRecord } from "./approvals.js";
+import { installShortToolList, TOOL_LIST_HEADER, wantsFullToolList } from "./tool-list.js";
 import { NoNamespaceError, projectDisplayName, projectIsolationEnabled, withScopeCache } from "./scope.js";
 
 const PRIORITY_SCHEMA = z.enum(["high", "medium", "low"]).optional();
@@ -354,7 +355,7 @@ async function handleScopedMcpRequest(
  * authenticated identity. Called once per session (buildMcpServer + a real session id, reused
  * across that session's requests) or once per one-shot request (a stateless caller that never
  * negotiates a session — see routeMcpTransport). */
-function buildMcpServer(authed: AuthedAgent): McpServer {
+function buildMcpServer(authed: AuthedAgent, req: IncomingMessage): McpServer {
   const server = new McpServer({ name: "opencadre", version: "0.1.0" }, { maxToolInputElements: 10_000 });
   installPlainInputErrors(server);
   // Write tools accept an optional requestId: a retry with the same id replays the first result
@@ -683,7 +684,7 @@ function buildMcpServer(authed: AuthedAgent): McpServer {
       inputSchema: { since: z.number().optional() },
     },
     async ({ since }) => {
-      const digest = getAwareness(authed.orgId, authed.agentId, { since, board: true });
+      const digest = getAwareness(authed.orgId, authed.agentId, { since, board: true, updatesOff: req.headers["x-opencadre-updates"] === "off" });
       // The caller's own name first: the proxy tells a new chat to call this to learn it, and a rename changes it.
       // The caller's own slice of the work board follows the digest (src/task-board.ts), when it has anything on it.
       return textResult(`You are ${self.name}.
@@ -1607,6 +1608,8 @@ ${digest.text || "Nothing new that affects you."}${digest.board?.text ? `\n\n${d
     },
   );
 
+  // A connector (ChatGPT) shows a person each tool when they connect it and asks them per tool, so it keeps every name.
+  if (!("connectorFamilyId" in authed) && !wantsFullToolList(req.headers[TOOL_LIST_HEADER])) installShortToolList(server, req.headers[CLIENT_HEADER]);
   return server;
 }
 
@@ -1695,7 +1698,7 @@ async function routeMcpTransport(
   }
 
   if (isInitializeRequest(req.body)) {
-    const server = buildMcpServer(authed);
+    const server = buildMcpServer(authed, req);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (newSessionId) => {
@@ -1728,7 +1731,7 @@ function wantsNoSeat(req: IncomingMessage & { body?: unknown }): boolean {
 
 /** One request on a throwaway server and a stateless transport: no session id is minted or bound. */
 async function answerStateless(authed: AuthedAgent, req: IncomingMessage & { body?: unknown }, res: ServerResponse): Promise<void> {
-  const server = buildMcpServer(authed);
+  const server = buildMcpServer(authed, req);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on("close", () => {
     void transport.close();

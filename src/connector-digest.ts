@@ -16,7 +16,8 @@
 // credential, device id or installation id, and never text a computer sent. Required-entry text comes from the reviewed
 // policy file, held to its character class (src/compat-policy.ts). The item is advisory; nothing executes it.
 //
-// HOW OFTEN. Once per computer per (hub package, status) per ROLLING 24 h. The device row keeps a claim for EVERY
+// HOW OFTEN. An optional update: once a week per computer, and never when the computer says its update policy is off
+// (`opencadre update --policy off`). The rest: once per computer per (hub package, status) per ROLLING 24 h. The device row keeps a claim for EVERY
 // (package, status) it carried in the last 24 h (devices.connector_digest, {"<stamp>:<status>": claimedAt ms}), not
 // only the last one, so a status or package that flips away and back inside 24 h is not carried a second time. A claim
 // is taken by compare-and-set on that column inside the same transaction as the event insert, so of several sessions
@@ -30,7 +31,7 @@
 // rather than being read as empty. Four statuses can carry an item, so the cap is reached only by 16+ package deploys
 // inside one day.
 import { db } from "./db.js";
-import { connectorHealth, type ConnectorStatus } from "./connector-health.js";
+import { connectorHealth, upgradedEverywhere, type ConnectorStatus } from "./connector-health.js";
 import { cliAliasUrl, currentCliPackage } from "./cli-package.js";
 import { publicHubUrl } from "./public-url.js";
 import { emitEvent } from "./events.js";
@@ -38,12 +39,16 @@ import { emitEvent } from "./events.js";
 export const CONNECTOR_DIGEST_DEDUPE_MS = 24 * 3600_000;
 /** The most live (younger than 24 h) claims one computer holds. At the cap a new item is refused, never an old claim evicted. */
 export const CONNECTOR_DIGEST_MAX_CLAIMS = 64;
+/** An optional update is raised once a week per computer, whichever package or status it is about: a "no" is an answer. */
+export const OPTIONAL_UPDATE_DEDUPE_MS = 7 * CONNECTOR_DIGEST_DEDUPE_MS;
+const OPTIONAL_KEY = "000000000000:optional";
+const OPTIONAL_STATUSES: ReadonlySet<ConnectorStatus> = new Set(["update-available", "no-recent-report"]);
 const CLAIM_KEY = /^[0-9a-f]{12}:[a-z-]{1,40}$/;
 
 /**
  * The claims after claiming `key` at `now`, or null when `key` must not be emitted: it was claimed less than 24 h ago,
  * the live claims are at the cap, or the stored claims are unreadable. Pure, so the rule is testable on its own.
- * Claims at least 24 h old are the only ones dropped; a claim dated in the future (a clock that stepped back) is live.
+ * Claims at least 24 h old (a week for the optional update's) are the only ones dropped; a claim dated in the future (a clock that stepped back) is live.
  */
 export function claimDigestKey(raw: string | null, key: string, now: number): string | null {
   let parsed: unknown;
@@ -52,7 +57,7 @@ export function claimDigestKey(raw: string | null, key: string, now: number): st
   const live: Record<string, number> = {};
   for (const [k, at] of Object.entries(parsed as Record<string, unknown>)) {
     if (!CLAIM_KEY.test(k) || !Number.isSafeInteger(at)) return null;
-    if (now - (at as number) < CONNECTOR_DIGEST_DEDUPE_MS) live[k] = at as number;
+    if (now - (at as number) < (k === OPTIONAL_KEY ? OPTIONAL_UPDATE_DEDUPE_MS : CONNECTOR_DIGEST_DEDUPE_MS)) live[k] = at as number;
   }
   if (Object.hasOwn(live, key)) return null;
   if (Object.keys(live).length >= CONNECTOR_DIGEST_MAX_CLAIMS) return null;
@@ -77,17 +82,19 @@ const ITEM_STATUSES: ReadonlySet<ConnectorStatus> = new Set(["update-available",
 
 /** The item's text. `cli` is `npx -y <hub>/cli/<stamp>/opencadre-cli.tgz`, built here, never taken from a report. */
 export function connectorItemText(status: ConnectorStatus, cli: string, feature: string | null): string | null {
-  const trust = "Review any changed-hook or Trust prompt yourself; an agent must not approve it.";
+  // The reader is an agent, and only its user can restart a tool or accept a changed hook: so it is told to pass this on.
+  // Kept short, because a chat re-sends it on every later step.
+  const tell = `At the end of your next reply, tell your user once and offer to run it: ${cli} connect --upgrade\nRun it only if they say yes, after they save work and close their other AI tools; then they restart this one. Never approve a Trust prompt for them.`;
   switch (status) {
     case "update-available":
-      return `OpenCadre connector: this computer reported helpers that differ from the hub's current build. This is an optional update, not a compatibility verdict. Update command: ${cli} connect --upgrade (then restart your AI tools). ${trust}`;
+      return `OpenCadre connector update available (optional). ${tell}`;
     case "check-installation":
-      return `OpenCadre connector: this computer reported OpenCadre helper files that are modified or missing. Check the installation with: ${cli} doctor --client <tool>. Nothing was changed.`;
+      return `OpenCadre connector: this computer reported OpenCadre helper files that are modified or missing. Nothing was changed. Tell your user once, and check with: ${cli} doctor --client <tool>`;
     case "no-recent-report":
-      return `OpenCadre connector: no recent connector report from this computer. Possible causes: helpers that predate build reports; a report that failed or was offline at its checkpoint; a named-agent configuration. This is missing telemetry, not a verdict on the installation. Current upgrade command: ${cli} connect --upgrade`;
+      return `OpenCadre connector: no recent connector report from this computer. That is missing telemetry (helpers from before build reports, a failed report or a named agent), not a verdict on the installation; updating is optional. ${tell}`;
     case "security-update-required":
       return feature
-        ? `OpenCadre connector: a security update is required for ${feature}. Other features keep working. Update command: ${cli} connect --upgrade (then restart your AI tools). ${trust}`
+        ? `OpenCadre connector: a security update is required for ${feature}. Other features keep working. ${tell}`
         : null;
     default:
       return null;
@@ -103,10 +110,10 @@ const writeClaims = db.prepare(`UPDATE devices SET connector_digest = ? WHERE id
 
 /**
  * Emits this session's connector item as a directed `connector.notice` event when its computer warrants one and no
- * session of that computer carried the same (package, status) item in the last 24 h. Returns the emitted text, or null.
+ * session of that computer has claimed it already (HOW OFTEN, above). Returns the emitted text, or null.
  * Called by getAwareness before it lists events, so the item appears in the same digest.
  */
-export function maybeEmitConnectorItem(orgId: string, agentId: string, now = Date.now()): string | null {
+export function maybeEmitConnectorItem(orgId: string, agentId: string, now = Date.now(), updatesOff = false): string | null {
   const deviceId = deviceForSession(orgId, agentId);
   if (!deviceId) return null;
   const pkg = currentCliPackage();
@@ -118,9 +125,11 @@ export function maybeEmitConnectorItem(orgId: string, agentId: string, now = Dat
     lastSeenAt: row.last_seen_at, refusals: row.connector_refusals, compat: pkg.compat(),
   });
   if (!ITEM_STATUSES.has(health.status)) return null;
+  const optional = OPTIONAL_STATUSES.has(health.status);
+  if (optional && (updatesOff || upgradedEverywhere(row.connector_reports, build.ok ? build.build.helpers : null, now))) return null;
   const text = connectorItemText(health.status, `npx -y ${cliAliasUrl(publicHubUrl(), pkg.stamp)}`, health.requiredFeature);
   if (!text) return null;
-  const key = `${pkg.stamp}:${health.status}`;
+  const key = optional ? OPTIONAL_KEY : `${pkg.stamp}:${health.status}`;
   return db.transaction(() => {
     const current = (selectClaims.get(deviceId, orgId) as { connector_digest: string } | undefined)?.connector_digest;
     if (current === undefined) return null;

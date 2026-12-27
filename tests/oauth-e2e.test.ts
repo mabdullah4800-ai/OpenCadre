@@ -249,7 +249,9 @@ describe("the MCP connector end to end", () => {
     // 11. /mcp as the connector agent: it lists tools, and the roster it sees is its project's (and its own row).
     const tools = await mcp(pairA.access_token, "tools/list");
     expect(tools.res.status).toBe(200);
-    expect(tools.body.result?.tools?.map((t) => t.name)).toEqual(expect.arrayContaining(["get_active_agents", "set_status", "send_message"]));
+    expect(tools.body.result?.tools?.map((t) => t.name)).toEqual(expect.arrayContaining(["get_active_agents", "set_status", "send_message", "list_tasks"]));
+    // A connector asks its person about each tool, so it is shown every tool by name (src/tool-list.ts).
+    expect(tools.body.result?.tools?.map((t) => t.name)).not.toContain("more_tools");
     await callTool(pairA.access_token, "set_status", { task: "e2e as the connector" });
     const connectorA = db.prepare(`SELECT id, name, kind, role, scope, home_project, current_task FROM agents WHERE org_id = ? AND name = 'Claude-e2e1'`).get(orgId);
     expect(connectorA).toMatchObject({ kind: "connector", role: "agent", scope: "project", home_project: "github.com/acme/api", current_task: "e2e as the connector" });

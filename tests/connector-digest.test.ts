@@ -21,6 +21,7 @@ process.env.OPENCADRE_CONNECT_REDEEM_PER_MIN = "1000";
 
 const { app } = await import("../src/rest.js");
 const { db } = await import("../src/db.js");
+const { emitEvent } = await import("../src/events.js");
 const { createOrganization, registerAgent } = await import("../src/service.js");
 const { assignPlan } = await import("../src/billing.js");
 const { currentCliPackage } = await import("../src/cli-package.js");
@@ -158,7 +159,9 @@ describe("the session-to-device mapping is the frozen org-scoped query (amendmen
     const da = await digest(a, "chat-a"), dbb = await digest(b, "chat-b");
     expect(da.status).toBe(200);
     expect(da.body.items.map((i: { type: string }) => i.type)).toContain("connector.notice");
-    expect(da.body.text).toContain("optional update, not a compatibility verdict");
+    expect(da.body.text).toContain("update available (optional)");
+    // Acknowledging it would cost the agent a step that re-sends its whole chat.
+    expect(da.body.text).not.toContain("ack_event");
     expect(dbb.body.items.map((i: { type: string }) => i.type)).not.toContain("connector.notice");
     expect(connectorItems(ws.orgId).map((r) => r.target_agent_id)).toEqual([agentA]);
   });
@@ -227,7 +230,7 @@ describe("the session-to-device mapping is the frozen org-scoped query (amendmen
   });
 });
 
-describe("the connector item: once per computer per (package, status) per 24 h, from the hub's own snapshot", () => {
+describe("the connector item: an optional update once a week per computer, the rest once per (package, status) per 24 h, from the hub's own snapshot", () => {
   it("reaches the hook's digest as an item (old hooks render text only when items exist), then not again", async () => {
     const ws = await workspace("E1b dedupe");
     const c = await computer(ws);
@@ -241,8 +244,11 @@ describe("the connector item: once per computer per (package, status) per 24 h, 
     const other = await join(c, "two");
     expect((await digest(c, "two")).body.items.some((i: { type: string }) => i.type === "connector.notice")).toBe(false);
     expect(connectorItems(ws.orgId).map((r) => r.target_agent_id)).toEqual([agent]);
-    // 24 h later the same (package, status) is carried once more.
+    // An optional update is raised again only after a week: a "no" is an answer, whatever is released meanwhile.
     ageClaims(c.deviceId, 24 * 3600_000 + 1);
+    servePackage();
+    expect((await digest(c, "two")).body.items.some((i: { type: string }) => i.type === "connector.notice")).toBe(false);
+    ageClaims(c.deviceId, 6 * 24 * 3600_000);
     expect((await digest(c, "two")).body.items.some((i: { type: string }) => i.type === "connector.notice")).toBe(true);
     expect(connectorItems(ws.orgId).map((r) => r.target_agent_id)).toEqual([agent, other]);
   });
@@ -264,6 +270,39 @@ describe("the connector item: once per computer per (package, status) per 24 h, 
     expect(new Set(stamps).size).toBe(2);
   });
 
+  it("a computer that turned update notices off gets no optional one, and still hears about damaged files", async () => {
+    const ws = await workspace("E1b opted out");
+    const c = await computer(ws);
+    const agent = await join(c, "off");
+    const ask = () => call("GET", "/v1/awareness", { key: c.credential, headers: chat("off", { "x-opencadre-resolve-only": "1", "x-opencadre-updates": "off" }) });
+    await ask(); // no-recent-report
+    await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ helpers: { "opencadre-config.mjs": H("f") } }) });
+    await ask(); // update-available
+    expect(connectorItems(ws.orgId, agent)).toEqual([]);
+    await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ integrity: "modified-or-missing" }) });
+    expect((await ask()).body.text).toContain("modified or missing");
+  });
+
+  it("is printed even when a busy digest has no room for everything", async () => {
+    const ws = await workspace("E1b busy");
+    const c = await computer(ws);
+    const agent = await join(c, "busy");
+    for (let i = 0; i < 12; i++) emitEvent({ orgId: ws.orgId, type: "approval.withdrawn", subjectType: "agent", subjectId: agent, targetAgentId: agent, payload: { action: `${i} ${"x".repeat(150)}` } });
+    const { text } = (await digest(c, "busy")).body;
+    expect(text).toContain("tell your user once");
+    expect(text).toMatch(/\+\d+ more/);
+    expect(text.length).toBeLessThanOrEqual(1200);
+  });
+
+  it("a computer that has just been upgraded is not told to upgrade by its older report", async () => {
+    const ws = await workspace("E1b upgraded");
+    const c = await computer(ws);
+    const agent = await join(c, "new");
+    await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ bundleId: "1".repeat(12), helpers: { "opencadre-config.mjs": H("f") } }) });
+    await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ bundleId: "2".repeat(12), helpers: TARGET_HELPERS }) });
+    expect(maybeEmitConnectorItem(ws.orgId, agent)).toBeNull();
+  });
+
   it("simultaneous chats on one computer: exactly one carries the item", async () => {
     const ws = await workspace("E1b concurrent");
     const c = await computer(ws);
@@ -281,14 +320,18 @@ describe("the connector item: once per computer per (package, status) per 24 h, 
     const agent = await join(c, "w");
     const pkg = currentCliPackage()!;
     const missing = (await digest(c, "w")).body.text as string;
-    expect(missing).toContain("no recent connector report from this computer. Possible causes: helpers that predate build reports; a report that failed or was offline at its checkpoint; a named-agent configuration. This is missing telemetry, not a verdict on the installation.");
+    expect(missing).toContain("no recent connector report from this computer. That is missing telemetry (helpers from before build reports, a failed report or a named agent), not a verdict on the installation; updating is optional.");
     expect(missing).toContain(`npx -y https://hub.example.test/cli/${pkg.stamp}/opencadre-cli.tgz connect --upgrade`);
     for (const forbidden of [/too old/i, /broken/i, /old hooks/i, /outdated/i, /unsupported/i]) expect(missing).not.toMatch(forbidden);
     resetMarker(c.deviceId);
     await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ helpers: { "opencadre-config.mjs": H("f") } }) });
     const optional = (await digest(c, "w")).body.text as string;
-    expect(optional).toContain("This is an optional update, not a compatibility verdict.");
-    expect(optional).toContain("an agent must not approve it");
+    expect(optional).toContain("update available (optional)");
+    for (const text of [missing, optional]) {
+      expect(text).toContain("tell your user once");
+      expect(text).toContain("only if they say yes");
+      expect(text).toContain("Never approve a Trust prompt for them.");
+    }
     const everything = JSON.stringify(connectorItems(ws.orgId, agent)) + missing + optional;
     for (const secret of [c.credential, c.deviceId, "e".repeat(32), agent]) {
       // The agent id is the event's target column, never in the payload text.
@@ -339,19 +382,19 @@ describe("the connector item: once per computer per (package, status) per 24 h, 
   });
 });
 
-describe("every (package, status) claim lives for the whole rolling 24 h (review of #703 at 801bdfec, Olive P2)", () => {
+describe("every claim lives for its whole rolling window (review of #703 at 801bdfec, Olive P2)", () => {
   const itemsOf = (orgId: string) => connectorItems(orgId).map((r) => JSON.parse(r.payload) as { status: string; stamp: string });
   const reportAs = (c: { credential: string }, integrity: string) =>
     call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ integrity, helpers: { ...TARGET_HELPERS, "opencadre-mcp.mjs": H("c") } }) });
 
-  it("status A -> B -> A inside 24 h on one package: exactly 2 items, and A again only after 24 h", async () => {
+  it("status A -> B -> A inside 24 h on one package: exactly 2 items, and A again only after a week", async () => {
     const ws = await workspace("E1b status flip");
     const c = await computer(ws);
     const agent = await join(c, "flip");
     await reportAs(c, "matches-metadata");
     // After the report, so the report is not dated after the emits below.
     const t = Date.now();
-    expect(maybeEmitConnectorItem(ws.orgId, agent, t)).toContain("optional update");
+    expect(maybeEmitConnectorItem(ws.orgId, agent, t)).toContain("update available (optional)");
     expect(maybeEmitConnectorItem(ws.orgId, agent, t + 1000)).toBeNull();
     await reportAs(c, "modified-or-missing");
     expect(maybeEmitConnectorItem(ws.orgId, agent, t + 2000)).toContain("modified or missing");
@@ -359,15 +402,15 @@ describe("every (package, status) claim lives for the whole rolling 24 h (review
     expect(maybeEmitConnectorItem(ws.orgId, agent, t + 3000), "A came back inside 24 h: still claimed").toBeNull();
     expect(itemsOf(ws.orgId).map((p) => p.status)).toEqual(["update-available", "check-installation"]);
     expect(new Set(itemsOf(ws.orgId).map((p) => p.stamp)).size).toBe(1);
-    // 24 h after A was claimed, A is carried again, once. (The report is re-sent so it is still recent at that time.)
-    const day = 24 * 3600_000;
+    // A week after A was claimed, A is carried again, once. (The report is re-sent so it is still recent at that time.)
+    const week = 7 * 24 * 3600_000;
     const kept = JSON.parse((db.prepare(`SELECT connector_reports FROM devices WHERE id = ?`).get(c.deviceId) as { connector_reports: string }).connector_reports) as Array<Record<string, unknown>>;
     expect(kept.map((r) => r.integrity)).toEqual(["matches-metadata"]);
     db.prepare(`UPDATE devices SET connector_reports = ? WHERE id = ?`)
-      .run(JSON.stringify(kept.map((r) => ({ ...r, reportedAt: new Date(t + day - 1).toISOString() }))), c.deviceId);
-    expect(maybeEmitConnectorItem(ws.orgId, agent, t + day - 1)).toBeNull();
-    expect(maybeEmitConnectorItem(ws.orgId, agent, t + day)).toContain("optional update");
-    expect(maybeEmitConnectorItem(ws.orgId, agent, t + day + 1)).toBeNull();
+      .run(JSON.stringify(kept.map((r) => ({ ...r, reportedAt: new Date(t + week - 1).toISOString() }))), c.deviceId);
+    expect(maybeEmitConnectorItem(ws.orgId, agent, t + week - 1)).toBeNull();
+    expect(maybeEmitConnectorItem(ws.orgId, agent, t + week)).toContain("update available (optional)");
+    expect(maybeEmitConnectorItem(ws.orgId, agent, t + week + 1)).toBeNull();
     expect(itemsOf(ws.orgId).map((p) => p.status)).toEqual(["update-available", "check-installation", "update-available"]);
   });
 
@@ -375,18 +418,19 @@ describe("every (package, status) claim lives for the whole rolling 24 h (review
     const ws = await workspace("E1b package flip");
     const c = await computer(ws);
     const agent = await join(c, "pkgflip");
+    await reportAs(c, "modified-or-missing");
     const a = servePackage();
     try {
       const aBytes = Buffer.from(a.bytes);
-      expect(maybeEmitConnectorItem(ws.orgId, agent)).toContain("no recent connector report");
+      expect(maybeEmitConnectorItem(ws.orgId, agent)).toContain("modified or missing");
       const b = servePackage();
       expect(b.stamp).not.toBe(a.stamp);
-      expect(maybeEmitConnectorItem(ws.orgId, agent)).toContain("no recent connector report");
+      expect(maybeEmitConnectorItem(ws.orgId, agent)).toContain("modified or missing");
       expect(serveBytes(aBytes).stamp).toBe(a.stamp);
       expect(maybeEmitConnectorItem(ws.orgId, agent), "package A came back inside 24 h: still claimed").toBeNull();
       expect(itemsOf(ws.orgId).map((p) => p.stamp)).toEqual([a.stamp, b.stamp]);
       ageClaims(c.deviceId, 24 * 3600_000);
-      expect(maybeEmitConnectorItem(ws.orgId, agent)).toContain("no recent connector report");
+      expect(maybeEmitConnectorItem(ws.orgId, agent)).toContain("modified or missing");
       expect(itemsOf(ws.orgId).map((p) => p.stamp)).toEqual([a.stamp, b.stamp, a.stamp]);
     } finally { servePackage(); }
   });

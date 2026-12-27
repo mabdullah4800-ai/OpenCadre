@@ -415,7 +415,7 @@ describe("Cursor, installed by connect, against a real hub", { timeout: 120_000 
   it("starting Cursor mints NO agent: initialize and tools/list ask the hub for no seat", async () => {
     const p = await proxy();
     const listed = await p.request("tools/list", {});
-    expect((listed.result.tools as unknown[]).length).toBeGreaterThan(10);
+    expect((listed.result.tools as Array<{ name: string }>).map((t) => t.name)).toContain("opencadre_claim_task");
     expect(await liveSessions(hub.url, operatorKey, deviceId)).toEqual([]);
   });
 

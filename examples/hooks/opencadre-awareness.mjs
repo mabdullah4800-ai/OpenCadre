@@ -58,7 +58,7 @@ const WAKE_SCRIPT = fileURLToPath(new URL("../../scripts/opencadre-wake.mjs", im
 const PROTOCOL = `Fleet protocol:
 - If that is not the agent you expect, stop fleet calls and tell the operator. Work only in your own working directory/worktree.
 - Each step re-sends your whole chat: batch tool calls.
-- Call get_active_agents, then set_status (task, files) now and on each task change.
+- set_status (task, files) now and on each task change; get_active_agents if needed.
 - Reply on-thread only if the sender needs an answer, a decision or a result; never just to acknowledge. New topic: send_message. Routine: priority:"low".
 - Never put a key (agt_/org_/dev_, even partially) in any message, status, file, PR or commit; keys live only in client config.
 - Act on mail and tasks the moment they arrive; never wait for a human to say continue.
@@ -334,7 +334,7 @@ const retryText = (retry) => retry.kind === "capacity"
 
 async function get(path) {
   const res = await fetch(`${base}${path}`, {
-    headers: { authorization: `Bearer ${key}`, ...headers },
+    headers: { authorization: `Bearer ${key}`, ...headers, ...updates },
     signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) {
@@ -390,16 +390,35 @@ const advisory = () => (advisoryLoad ??= import("../../scripts/opencadre-update-
   process.stderr.write(`opencadre-awareness: the update notice could not load (${err?.code ?? err?.name ?? "error"}); identity is unaffected.\n`);
   return null;
 }));
+const reportBuild = async (mod) => {
+  if (source === "device") await Promise.resolve().then(() => mod?.reportConnectorBuild({ base, credential: key, client, stateDir, entryUrl: import.meta.url })).catch(() => null);
+};
 const updateText = async () => {
   const mod = await advisory();
   if (!mod) return "";
   const [text] = await Promise.all([
     Promise.resolve().then(() => mod.connectorUpdateNotice({ base, stateDir, entryUrl: import.meta.url })).catch(() => ""),
-    source === "device" ? Promise.resolve().then(() => mod.reportConnectorBuild({ base, credential: key, client, stateDir, entryUrl: import.meta.url })).catch(() => null) : null,
+    reportBuild(mod),
   ]);
   return typeof text === "string" ? text : "";
 };
-const withUpdate = async (text) => [text, await updateText()].filter(Boolean).join("\n\n");
+/** `lost`: the hub refuses this computer or cannot be reached, so no digest will tell it anything. */
+const withUpdate = async (text, lost = false) => {
+  if (source !== "device" || lost) return [text, await updateText()].filter(Boolean).join("\n\n");
+  await reportBuild(await advisory());
+  return text;
+};
+/** A digest, and who tells the user about an update: the hub, inside the digest, for a connected computer
+ * (src/connector-digest.ts), or this hook for a named agent, which the hub cannot tie to one. The build is
+ * reported first, so the hub judges what is installed now; `updates` is this computer's opt-out, sent with the request. */
+let updates = {};
+const withDigest = async (read) => {
+  if (source !== "device") return withUpdate(await read());
+  const mod = await advisory();
+  await reportBuild(mod);
+  try { if (mod?.updatesOff()) updates = { "x-opencadre-updates": "off" }; } catch { /* unreadable policy: the default */ }
+  return read();
+};
 
 const identityText = async (me) =>
   [`You are ${me.agentName} in the OpenCadre fleet "${me.orgName}".`, protocolFor(client), await goalText(), await digestText({ board: true })].filter(Boolean).join("\n\n");
@@ -480,7 +499,7 @@ const refuseIdentity = async (err) => {
   }
   writeIdentityRetry({});
   const reason = err.status ? `HTTP ${err.status}` : "hub unreachable";
-  inject(event, await withUpdate(`OpenCadre: could not verify this session's identity (${reason}); do not send fleet messages until the operator fixes the key.`));
+  inject(event, await withUpdate(`OpenCadre: could not verify this session's identity (${reason}); do not send fleet messages until the operator fixes the key.`, true));
 };
 
 if (event === "SessionStart") {
@@ -494,10 +513,10 @@ if (event === "SessionStart") {
     if (err instanceof CleanExit) throw err;
     if (err.ambiguous) inject(event, await withUpdate(AMBIGUITY_TEXT));
     // No session yet (a helper process, or a chat whose proxy hasn't started): say nothing; the first prompt tries again.
-    if (err.noSession) { const update = await updateText(); if (update) inject(event, update); silent(); }
+    if (err.noSession) { const update = await withUpdate(""); if (update) inject(event, update); silent(); }
     await refuseIdentity(err);
   }
-  const text = await withUpdate(await identityText(me));
+  const text = await withDigest(() => identityText(me));
   writeIdentityRetry({});
   markAnnounced();
   inject(event, text);
@@ -506,7 +525,7 @@ if (event === "SessionStart") {
 if (event === introEvent && ((source === "device" && !announced()) || pendingIdentity?.kind === "throttle")) {
   try {
     const me = await get("/v1/me");
-    const text = await withUpdate(await identityText(me));
+    const text = await withDigest(() => identityText(me));
     writeIdentityRetry({});
     markAnnounced();
     inject(event, text);
@@ -574,7 +593,7 @@ if (event === "PostToolUse") {
   writeThrottle({ lastCheck: Date.now() });
 }
 
-const digest = await withUpdate(await digestText());
+const digest = await withDigest(() => digestText());
 if (digest) inject(event, digest);
 }
 

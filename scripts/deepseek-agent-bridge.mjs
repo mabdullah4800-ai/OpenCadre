@@ -178,7 +178,8 @@ const EXCLUDED_TOOLS = new Set(["reply", "send_message", "broadcast_message", "s
 let hubTools = [];
 
 async function fetchHubTools() {
-  const res = await mcpRequest(MCP_URL, AGENT_KEY, "tools/list", {});
+  // Every tool under its own name: EXCLUDED_TOOLS picks by name, and the task tools are what this model works with.
+  const res = await mcpRequest(MCP_URL, AGENT_KEY, "tools/list", {}, undefined, { "x-opencadre-tools": "full" });
   if (!res.ok) throw new Error(`MCP tools/list failed: HTTP ${res.status}`);
   const tools = res.data?.result?.tools ?? [];
   hubTools = tools

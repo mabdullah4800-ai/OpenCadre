@@ -14,7 +14,7 @@ stands for your hub's address.
 Copy the upgrade command from one of these places:
 
 - **The console:** **Add a computer** → **Update a connected computer** → **Get current upgrade command**.
-- **An update notice in a chat:** *OpenCadre connector update available (optional) … Upgrade command: …*
+- **An update notice in a chat:** your agent tells you an update is available and offers to run it.
 - **`doctor`**, when it finds this computer's helpers out of date.
 
 It looks like this:
@@ -111,7 +111,8 @@ Each OpenCadre helper picks its version when its process starts:
   run, even inside a chat that was already open.
 
 So an open chat can briefly mix old and new parts. To avoid that, save your work and close your tools
-before upgrading, then reopen them afterwards.
+before upgrading, then reopen them afterwards. If an agent runs the upgrade for you, close the other tools first and
+restart that one when it is done.
 
 ## 5. Backups and rolling back
 
@@ -136,8 +137,10 @@ disk, not deleted.
 
 ## 6. Update notices
 
-By default, OpenCadre's hooks check the hub at most once every six hours and tell a chat when an
-update is available. They never install anything: you run the upgrade yourself.
+When a connected computer's installed files are out of date, the hub adds one short notice to one chat on it, at
+most once a week, or once a day per release for a required security update. The agent tells you and offers to run the
+upgrade; it is told to run it only if you say yes. Nothing installs by itself. A chat with its own named agent key
+checks the hub itself, at most once every six hours, and says so at most once a day.
 
 ```bash
 npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz update --status         # the policy in effect, and why
@@ -146,7 +149,7 @@ npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz update --poli
 npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz update --check          # check the hub once, now
 ```
 
-With `off`, `doctor` and `update --check` still check when you run them. `off` covers update checks
+With `off` you still hear about modified files and required security updates. `doctor` and `update --check` still check when you run them. `off` covers update checks
 only: OpenCadre's hooks still report which connector build this computer runs to your hub, using this
 computer's credential, so the console can show it per computer. That report installs nothing and isn't
 an update check. Automatic updates aren't available.

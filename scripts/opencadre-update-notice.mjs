@@ -83,6 +83,9 @@ function hashInstalled(local) {
   return { integrity, helpers };
 }
 
+/** Whether this computer opted out of update notices. Sent with a digest request, so the hub does not raise one either. */
+export const updatesOff = ({ home = process.env.OPENCADRE_HOOK_HOME || homedir(), env = process.env } = {}) => readUpdatePolicy({ home, env }).policy === "off";
+
 /** The advisory update notice, or "" when there is nothing to say.
  *
  * POLICY FIRST (PR-E1): this computer's update policy (opencadre-update-check.mjs) is read before anything else. Under
@@ -130,13 +133,6 @@ export async function connectorUpdateNotice({ base, stateDir, entryUrl = import.
       if (hashes) {
         const stamp = read.stamp;
         const differs = !local.helpers || Object.keys(hashes).some((n) => local.helpers[n] !== hashes[n]);
-        const areas = local.helpers ? [
-          [["opencadre-config.mjs", "opencadre-clients.mjs", "opencadre-session-stamp.mjs", "opencadre-mcp.mjs"], "identity/proxy"],
-          [["opencadre-awareness.mjs", "opencadre-wake.mjs", "pure-ack.mjs"], "mail/awareness"],
-          [["opencadre-approval-gate.mjs", "opencadre-approval-gate-loader.mjs", "opencadre-hook-dialect.mjs"], "clearance/hooks"],
-          [["opencadre-update-notice.mjs", "opencadre-update-check.mjs"], "upgrade notices"],
-        ].filter(([names]) => names.some((n) => hashes?.[n] && local.helpers[n] !== hashes[n])).map(([, area]) => area) : [];
-        const changed = local.helpers ? areas.length ? `Changed bundle areas: ${areas.join(", ")}. ` : "Other helper files differ. " : "Installed helper metadata is unknown. ";
         const announced = state.announcedStamp === stamp && Number.isFinite(state.announcedAt)
           && now >= state.announcedAt && now - state.announcedAt < NOTICE_MS;
         if (differs && !announced) {
@@ -144,19 +140,18 @@ export async function connectorUpdateNotice({ base, stateDir, entryUrl = import.
           // hashed with the build report's bounds. A mixed or modified set is never offered as an optional update.
           let integrity = "unknown";
           try { if (local.helpers) integrity = hashInstalled(local).integrity; } catch { /* unreadable install folder: say "not checked" */ }
-          const running = !local.helpers ? "running bundle unknown"
-            : integrity === "matches-metadata" ? `running bundle ${local.id} (files match its install record)`
-            : integrity === "modified-or-missing" ? `running bundle ${local.id} (some files differ from its install record or are missing)`
-            : `running bundle ${local.id} (from its install record; files not checked)`;
           // Current identity: the hub's package stamp and, when the manifest describes it, its build digest.
           const current = `hub package ${stamp}${read.build ? `, build ${read.build.inputsDigest.slice(0, 12)}` : ""}`;
-          const head = integrity === "modified-or-missing"
-            ? `OpenCadre connector files on this computer do not match their install record: ${running}; ${current}. This is not an optional update notice: run doctor first, which names each file. `
-            : `OpenCadre connector update available (optional): ${running}; ${current}. The helper bundles differ; this is not a compatibility verdict. `;
-          notice = `${head}${changed}Check identity, mail and clearance with doctor. `
-            + `Upgrade command: npx -y ${hub}/cli/${stamp}/opencadre-cli.tgz connect --upgrade\n`
-            + `Before upgrading, save work and close affected tools. Reopen them afterwards; open chats keep the helpers they started with until they are restarted. Review changed hooks and use Trust only after review if the app asks. `
-            + `An agent can prepare the upgrade; do not approve hook trust automatically. Do not use a bare cached package URL.`;
+          const command = `npx -y ${hub}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`;
+          // The reader is an agent, and only its user can restart a tool or accept a changed hook: so it is told to pass
+          // this on. Kept short, because a chat re-sends it on every later step.
+          if (integrity === "modified-or-missing") {
+            notice = `OpenCadre connector files on this computer do not match their install record: running bundle ${local.id} (some files differ from its install record or are missing); ${current}. This is not an optional update notice: tell your user once, and run doctor first, which names each file. `
+              + `Upgrade command: ${command}\nRun it only if they say yes, after they save work and close their other AI tools; then they restart this one. Never approve a Trust prompt for them.`;
+          } else {
+            notice = `OpenCadre connector update available (optional). At the end of your next reply, tell your user once and offer to run it: ${command}\n`
+              + "Run it only if they say yes, after they save work and close their other AI tools; then they restart this one. Never approve a Trust prompt for them.";
+          }
           state.announcedStamp = stamp;
           state.announcedAt = now;
         }

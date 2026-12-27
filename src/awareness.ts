@@ -115,20 +115,27 @@ function render(after: number, items: AwarenessItem[], background: AwarenessDige
   const footer = [
     counts.length ? `Background: ${counts.join(", ")}.` : "",
     // Reading or answering a message closes its event (src/deliveries.ts), so an ack for one is a wasted step.
-    items.some((i) => i.directed && !(MESSAGE_EVENT_TYPES as readonly string[]).includes(i.type)) ? "Ack what you've handled with ack_event(seq, outcome)." : "",
+    // An update notice is for the user, and is never shown again either way (src/policy.ts).
+    items.some((i) => i.directed && i.type !== "connector.notice" && !(MESSAGE_EVENT_TYPES as readonly string[]).includes(i.type)) ? "Ack what you've handled with ack_event(seq, outcome)." : "",
   ].filter(Boolean);
 
   const lines = [header];
-  const budget = DIGEST_MAX_CHARS - footer.join("\n").length - 40; // room for the "+N more" line
+  const lineOf = (item: AwarenessItem) => `[P${item.priority}] #${item.seq} ${item.summary}`;
+  // An update notice is claimed for a week when it is made (src/connector-digest.ts), so its room is kept: trimmed from
+  // a busy digest, it would reach nobody.
+  const notice = items.find((i) => i.type === "connector.notice");
+  const budget = DIGEST_MAX_CHARS - footer.join("\n").length - 40 - (notice ? lineOf(notice).length + 1 : 0); // room for the "+N more" line
   let used = header.length;
-  let shown = 0;
+  let shown = notice ? 1 : 0;
   for (const item of items) {
-    const line = `[P${item.priority}] #${item.seq} ${item.summary}`;
+    if (item === notice) continue;
+    const line = lineOf(item);
     if (used + line.length + 1 > budget) break;
     lines.push(line);
     used += line.length + 1;
     shown++;
   }
+  if (notice) lines.push(lineOf(notice));
   if (shown < items.length) lines.push(`+${items.length - shown} more (see pull_events)`);
   return [...lines, ...footer].join("\n");
 }
@@ -136,7 +143,7 @@ function render(after: number, items: AwarenessItem[], background: AwarenessDige
 const messageHandled = db.prepare(`SELECT 1 FROM messages WHERE id = ? AND org_id = ?
   AND ((kind = 'question' AND awaiting_reply = 0) OR (kind <> 'question' AND read_at IS NOT NULL))`);
 
-export function getAwareness(orgId: string, agentId: string, options: { since?: number; board?: boolean; shown?: string[] } = {}): AwarenessDigest {
+export function getAwareness(orgId: string, agentId: string, options: { since?: number; board?: boolean; shown?: string[]; updatesOff?: boolean } = {}): AwarenessDigest {
   sweepTimeline(orgId);
   const agent = db.prepare(`SELECT editing_files, awareness_cursor, project FROM agents WHERE id = ? AND org_id = ?`)
     .get(agentId, orgId) as { editing_files: string | null; awareness_cursor: number | null; project: string | null } | undefined;
@@ -157,7 +164,7 @@ export function getAwareness(orgId: string, agentId: string, options: { since?: 
   // A checkpoint read (no `since`) may carry this session's connector item; a re-read with `since` never emits one.
   // Advisory only: a failure here must never cost the caller its digest.
   if (options.since === undefined) {
-    try { maybeEmitConnectorItem(orgId, agentId); } catch { /* the digest stands without it */ }
+    try { maybeEmitConnectorItem(orgId, agentId, Date.now(), options.updatesOff); } catch { /* the digest stands without it */ }
   }
   // Scanned with the agent's project scope (src/scope.ts): the digest never summarizes another project's board.
   const fresh = listEvents(orgId, { after, limit: SCAN_LIMIT, viewer: agentId });

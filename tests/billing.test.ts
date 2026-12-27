@@ -79,7 +79,7 @@ const call = (method: string, path: string, key: string, body?: unknown) =>
 
 const mcp = (key: string) => {
   const client = new Client({ name: "billing-test", version: "0.0.0" });
-  return client.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { authorization: `Bearer ${key}` } } })).then(() => client);
+  return client.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { authorization: `Bearer ${key}`, "x-opencadre-tools": "full" } } })).then(() => client);
 };
 
 describe("trial expiry boundary", () => {
