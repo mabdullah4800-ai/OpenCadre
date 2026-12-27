@@ -18,8 +18,9 @@ function isPureAck(body) {
 }
 export const needsAgent = (m) => m?.priority !== "low" && Boolean(m?.awaiting_reply || !isPureAck(m?.body))
 
-/** Events that end a turn: the documented one and the two measured on OpenCode 2.0.10. */
-export const TURN_ENDED = new Set(["session.idle", "session.execution.succeeded", "session.execution.failed"])
+/** What an event says about a chat's turn: "ended", "failed" or null. The documented idle event, which also follows a failed
+ * turn, and the two measured on OpenCode 2.0.10. */
+export const turnEvent = (type) => type === "session.idle" || type === "session.execution.succeeded" ? "ended" : type === "session.execution.failed" ? "failed" : null
 
 /** The notice the chat receives when its mail does not fit whole (index.js shows it whole when it does): the same words the
  * Claude Code and Codex watchers use, so an agent reads one instruction everywhere. */
@@ -52,8 +53,8 @@ export function nextStep({ status, body, known = false, misses = 0 }) {
     const messages = Array.isArray(body?.messages) ? body.messages : []
     if (messages.length === 0) return { action: "wait" }
     const afterId = String(messages[messages.length - 1].id)
-    const waking = messages.filter(needsAgent)
-    return waking.length > 0 ? { action: "wake", count: waking.length, messages: waking, afterId } : { action: "wait", afterId }
+    const count = messages.filter(needsAgent).length
+    return count > 0 ? { action: "wake", count, afterId } : { action: "wait", afterId }
   }
   if (status === 402 || status === 403) return { action: "stop" }
   if (status === 401 && (known || misses + 1 >= NO_SESSION_TRIES)) return { action: "ended" }

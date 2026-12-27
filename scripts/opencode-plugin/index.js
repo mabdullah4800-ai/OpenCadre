@@ -12,7 +12,7 @@
 //    (globalThis), and a chat is handled only by an instance whose project is that chat's project.
 //  - The hub finds a chat's agent from this computer's credential, the chat's id AND its project headers; without the
 //    project headers it answers "no OpenCadre session for this chat yet".
-import { nextStep, sessionIdOf, TURN_ENDED, wakeText } from "./mail.js"
+import { nextStep, sessionIdOf, turnEvent, wakeText } from "./mail.js"
 
 const LONG_POLL_SECONDS = 50
 // Tests shorten the waits with OPENCADRE_OPENCODE_BACKOFF_MS ("a,b,c"); nothing else sets it.
@@ -67,7 +67,10 @@ export default {
     // no watcher starts there (scripts/opencadre-config.mjs folderAccess).
     if (cfg.folderAccess?.({ cwd: directory, hub: device.hub, credential: device.credential }) === "unlisted") return
     const shared = (globalThis.__opencadreOpencode ??= { watching: new Set() })
-    shared.shown ??= new Map() // chat -> ids of mail written whole into it, not yet marked read
+    // chat -> ids of mail THIS instance wrote whole into it, not yet marked read: another project's instance hears the same
+    // events, and the hub would refuse it.
+    const shown = new Map()
+    const failed = new Set()
     const controller = new AbortController()
     const { signal } = controller
 
@@ -86,16 +89,16 @@ export default {
     /** Mail written whole into a chat is marked read once a turn there has ended. OpenCode keeps an admitted notice until it
      * has run it, so a turn that ends first loses nothing. A failure is tried again at the next turn end. */
     const markShown = async (sessionID) => {
-      const messageIds = shared.shown.get(sessionID)
+      const messageIds = shown.get(sessionID)
       if (!messageIds) return
-      shared.shown.delete(sessionID)
+      shown.delete(sessionID)
       try {
         const res = await fetch(`${device.hub}/v1/messages/consume`, { method: "POST", headers: { ...headersFor(sessionID), "content-type": "application/json" }, body: JSON.stringify({ messageIds }), signal: AbortSignal.timeout(5000) })
         if (res.ok) return
       } catch {
         // below
       }
-      shared.shown.set(sessionID, [...messageIds, ...(shared.shown.get(sessionID) ?? [])])
+      shown.set(sessionID, [...messageIds, ...(shown.get(sessionID) ?? [])])
     }
 
     const watch = async (sessionID) => {
@@ -126,10 +129,18 @@ export default {
         if (step.afterId) afterId = step.afterId
         if (step.action === "wake") {
           try {
-            const full = whole?.mailInFull?.(step.messages) ?? null
-            const text = full ? `You have ${step.count} unread OpenCadre message(s). ${whole.fullMailNote()}\n${full}` : wakeText(step.count)
+            // Everything unread, low mail and all: a chat told not to fetch its mail must be told all of it.
+            let unread = null
+            try {
+              const res = await fetch(`${device.hub}/v1/messages?peek=true`, { headers: headersFor(sessionID), signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) })
+              if (res.ok) unread = (await res.json()).messages?.filter((m) => !shown.get(sessionID)?.includes(m.id))
+            } catch {
+              // Then the notice gives the count.
+            }
+            const full = unread?.length ? whole?.mailInFull?.(unread) ?? null : null
+            const text = full ? `You have ${unread.length} unread OpenCadre message(s). ${whole.fullMailNote()}\n${full}` : wakeText(step.count)
             await ctx.session.synthetic({ sessionID, text })
-            if (full) shared.shown.set(sessionID, [...(shared.shown.get(sessionID) ?? []), ...step.messages.map((m) => m.id)])
+            if (full) shown.set(sessionID, [...(shown.get(sessionID) ?? []), ...unread.map((m) => m.id)])
           } catch {
             // A refused admission is not a crash: the mail stays unread and the chat sees it on its next turn.
           }
@@ -141,7 +152,10 @@ export default {
       try {
         for await (const event of ctx.event.subscribe({ signal })) {
           const sessionID = sessionIdOf(event)
-          if (sessionID && TURN_ENDED.has(event?.type)) void markShown(sessionID)
+          const turn = sessionID ? turnEvent(event?.type) : null
+          // A turn that failed may not have reached the model, so its mail stays unread until one succeeds.
+          if (turn === "failed") failed.add(sessionID)
+          else if (turn === "ended" && !(failed.delete(sessionID) && event.type === "session.idle")) void markShown(sessionID)
           if (!sessionID || shared.watching.has(sessionID)) continue
           let info
           try {

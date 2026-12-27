@@ -98,6 +98,15 @@ describe("Cursor: the gate's entry is written failClosed, and only the gate's", 
     expect(second.after).toBe(first.after);
   });
 
+  it("the closing-message hook is added only for a person who switched that on", () => {
+    const home = tmpDir("oc-fc-closing-");
+    cursorPreFailClosed(home);
+    const events = () => Object.keys(JSON.parse(planSessionHooks({ home, client: "cursor", ...hookPaths(binOf(home)) }).after).hooks);
+    expect(events()).not.toContain("afterAgentResponse");
+    writeFileSync(path.join(home, ".opencadre", "closing-replies"), "\ufeffon\r\n");
+    expect(events()).toContain("afterAgentResponse");
+  });
+
   it("keeps a user's own beforeShellExecution hook, in place and fail-open, beside ours", () => {
     const home = tmpDir("oc-fc-foreign-");
     const { hooks } = cursorPreFailClosed(home);

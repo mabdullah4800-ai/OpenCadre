@@ -68,11 +68,13 @@ const CONTINUE_GRACE_MS = 3000;
 const NOTICE_HEAD = /^You have \d+ unread OpenCadre message\(s\)\./;
 const real = (messages) => (Array.isArray(messages) ? messages : []).filter(needsAgent);
 
-/** The notice a thread reads, in the words the Claude Code and Codex watchers use. Its first line is also how this
+/** `unread`: everything unread there, low mail and all, shown whole when it fits; null when not known. A chat told not to
+ * fetch its mail must be told all of it: answering a thread marks its older messages read.
+ * The notice a thread reads, in the words the Claude Code and Codex watchers use. Its first line is also how this
  * plugin recognises a turn it started itself (NOTICE_HEAD). */
-export function notice(messages) {
-  const full = mailInFull(messages);
-  if (full) return `You have ${messages.length} unread OpenCadre message(s). ${fullMailNote()} Then carry on.\n${full}`;
+export function notice(messages, unread) {
+  const full = unread ? mailInFull(unread) : null;
+  if (full) return `You have ${unread.length} unread OpenCadre message(s). ${fullMailNote()} Then carry on.\n${full}`;
   const preview = (s) => (String(s).length > PREVIEW_CHARS ? `${String(s).slice(0, PREVIEW_CHARS)}…` : String(s)).replace(/\s+/g, " ");
   const lines = messages.slice(0, MAX_PREVIEWS).map((m) => `- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
   if (messages.length > MAX_PREVIEWS) lines.push(`…and ${messages.length - MAX_PREVIEWS} more`);
@@ -182,8 +184,17 @@ export function createPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) => fe
         if (res.ok) t.shown = (t.shown ?? []).filter((m) => !ids.includes(m));
       } catch { /* the next turn end tries again */ }
     }
-    const noteShown = (t, messages) => {
-      if (mailInFull(messages)) t.shown = [...(t.shown ?? []), ...messages.map((m) => m.id)];
+    const noteShown = (t, unread) => {
+      if (!unread || !mailInFull(unread)) return;
+      for (const m of unread) t.announced.add(m.id);
+      t.shown = [...(t.shown ?? []), ...unread.map((m) => m.id)];
+    };
+    /** Everything unread and not yet shown whole, or null when the hub doesn't say. */
+    const allUnread = async (threadId) => {
+      try {
+        const { messages } = await peek(threadId);
+        return messages?.filter((m) => !state(threadId).shown?.includes(m.id)) ?? null;
+      } catch { return null; }
     };
 
     /** Watches an idle thread's inbox until real mail arrives, then appends ONE notice. Each call starts a new
@@ -232,11 +243,13 @@ export function createPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) => fe
             if (got.messages.length) t.afterId = got.messages.at(-1).id ?? t.afterId;
             continue;
           }
+          const unread = await allUnread(threadId);
+          if (!current()) break;
           for (const m of fresh) t.announced.add(m.id);
           t.idle = false; // the appended message starts a turn
           try {
-            await amp.threads.get(threadId).appendUserMessage({ type: "user-message", content: notice(fresh) });
-            noteShown(t, fresh);
+            await amp.threads.get(threadId).appendUserMessage({ type: "user-message", content: notice(fresh, unread?.length ? unread : null) });
+            noteShown(t, unread?.length ? unread : null);
             if (got.messages.length) t.afterId = got.messages.at(-1).id ?? t.afterId;
             break;
           } catch {
@@ -316,12 +329,13 @@ export function createPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) => fe
         if (event.status === "cancelled" && unread.length) t.afterId = unread.at(-1).id ?? t.afterId;
       } else if (fresh.length > 0 && !ours) {
         for (const m of fresh) t.announced.add(m.id);
-        t.pending = { ids: fresh.map((m) => m.id), messages: fresh };
+        const whole = unread.filter((m) => !t.shown?.includes(m.id));
+        t.pending = { ids: fresh.map((m) => m.id), messages: whole };
         if (unread.length) t.afterId = unread.at(-1).id ?? t.afterId;
         t.idle = true;
         // The fallback, should Amp not honour the continuation (another plugin's continuation already counted).
         void watch(id, { delayMs: graceMs });
-        return { action: "continue", userMessage: notice(fresh), maxContinuations: 1 };
+        return { action: "continue", userMessage: notice(fresh, whole), maxContinuations: 1 };
       }
       t.idle = true;
       if (!got.stop) void watch(id);

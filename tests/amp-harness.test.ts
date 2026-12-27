@@ -154,10 +154,10 @@ describe("Amp, installed by connect, against a real hub", { timeout: 120_000 }, 
 
   const agentOf = async (task: string) => ((await liveSessions(hub.url, operatorKey, deviceId)) as Array<{ agentName: string; currentTask?: string }>)
     .find((r) => r.currentTask === task)!.agentName;
-  const send = async (toAgent: string, body: string) => {
+  const send = async (toAgent: string, body: string, priority = "high") => {
     const sent = await fetch(`${hub.url}/v1/messages`, {
       method: "POST", headers: { authorization: `Bearer ${operatorKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ toAgent, body, priority: "high" }),
+      body: JSON.stringify({ toAgent, body, priority }),
     });
     expect(sent.status).toBe(201);
   };
@@ -172,6 +172,7 @@ describe("Amp, installed by connect, against a real hub", { timeout: 120_000 }, 
   it("MAIL: unread mail at the end of a user's turn continues it once, with the notice; the other thread is left alone", async () => {
     await start("T-aaaa", "hi");
     await send(await agentOf("thread A at work"), "amp, please look");
+    await send(await agentOf("thread A at work"), "FYI: the amp key rotates tonight", "low");
     const onA = await end("T-aaaa", "hi");
     expect(onA).toMatchObject({ action: "continue", maxContinuations: 1 });
     expect(onA!.userMessage).toMatch(/amp, please look/);
@@ -182,6 +183,7 @@ describe("Amp, installed by connect, against a real hub", { timeout: 120_000 }, 
     expect(appendedTo("T-aaaa")).toEqual([]);
     // Written whole, so the thread needs no step to fetch it; read at the hub only once that turn has ended (next test).
     expect(onA!.userMessage).toContain("  > amp, please look");
+    expect(onA!.userMessage).toContain("  > FYI: the amp key rotates tonight");
     expect(readAt("amp, please look")).toBeNull();
   });
 

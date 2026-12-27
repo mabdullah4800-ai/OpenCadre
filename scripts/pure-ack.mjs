@@ -35,6 +35,7 @@ export const REPLY_RULE = "Reply only if the sender needs an answer, a decision 
 // line (>), which is someone else's text. The name is not checked: the thread says who gets it.
 const REPLY_LINE = /^ {0,3}(?:(?:[-*+]|\d{1,3}[.)]|#{1,6})[ \t]+)?[*_]{0,3}Reply to .{1,200}?\((?:thread[ \t]+)?`?([0-9a-f]{8})[0-9a-f-]{0,28}`?\)[*_]{0,3}[ \t]*:[*_]{0,3}[ \t]*(.*)$/i;
 const NAMES_THREAD = /^[^\w>]{0,12}(?:\d{1,3}[.)][ \t]+)?[*_]{0,3}Reply to .{0,200}\b[0-9a-f]{8}\b/i;
+const NAMES_THREAD_AS_START = /^[^\w>]{0,12}(?:\d{1,3}[.)][ \t]+)?[*_]{0,3}Reply to .{0,200}\b[0-9a-f]{8}[0-9a-f-]{0,28}[^\w\s:]{0,6}[ \t]*:/i;
 const NAMES_NOBODY = /^[^\w>]{0,12}Reply to [^:]{1,120}:/i;
 /** The answers written in a closing message. `replies`: [{ ref, body }], `ref` being the thread's first 8 characters; each
  * runs to the next reply line or the end of the message. `missed`: lines that look meant as one but are not (in a code
@@ -49,7 +50,7 @@ export function closingReplies(text) {
     if (isFence) fence = inCode ? null : mark[1];
     const start = inCode || isFence ? null : line.match(REPLY_LINE);
     if (start) replies.push(open = { ref: start[1].toLowerCase(), body: start[2] });
-    else if (open && !inCode && !isFence && NAMES_THREAD.test(line)) { missed.push(line); open = null; }
+    else if (open && !inCode && !isFence && NAMES_THREAD_AS_START.test(line)) { missed.push(line); open = null; }
     else if (open) open.body += `\n${line}`;
     else if (NAMES_THREAD.test(line) || (!inCode && NAMES_NOBODY.test(line))) missed.push(line);
   }

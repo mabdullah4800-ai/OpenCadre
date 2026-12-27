@@ -140,6 +140,9 @@ function planGeminiHooks({ home, awarenessPath, gatePath, stampPath }) {
  *                         fails blocks the command instead of letting it run)
  *
  * Refreshes our handlers in place and keeps every other handler, in order, exactly as it was. */
+/** Whether the person switched answers in the closing message on, with the word `on` in ~/.opencadre/closing-replies. */
+const closingRepliesOn = (home) => /^on$/i.test(readText(join(home, ".opencadre", "closing-replies")).replace(/[^a-z]/gi, ""));
+
 function planCursorHooks({ home, awarenessPath, gatePath, stampPath }) {
   const file = sessionHooksFile(home, "cursor");
   const before = readText(file);
@@ -150,8 +153,9 @@ function planCursorHooks({ home, awarenessPath, gatePath, stampPath }) {
     sessionStart: [awareness],
     beforeSubmitPrompt: [awareness],
     postToolUse: [awareness],
-    // The closing message, which Cursor gives to no other hook: agents may answer their mail in it (docs/usage.md).
-    afterAgentResponse: [awareness],
+    // The closing message, which Cursor gives to no other hook: agents may answer their mail in it (docs/usage.md). Only for
+    // a person who switched that on: it runs at every message, and a changed hooks file can ask them to allow it again.
+    ...(closingRepliesOn(home) && { afterAgentResponse: [awareness] }),
     // One follow-up per stop, as Claude Code's and Codex's Stop blocks once (stop_hook_active): the hook never sends one on
     // a stop that a follow-up already continued. Cursor skips the hook once loop_count reaches the limit, and that second
     // stop is where mail shown in full is marked read, so the limit is 2.

@@ -49,10 +49,12 @@ const MAX_FAILURES = 20;
 
 const real = (messages) => (Array.isArray(messages) ? messages : []).filter(needsAgent);
 
-/** The notice a session reads, in the words the other watchers use. */
-export function notice(messages) {
-  const full = mailInFull(messages);
-  if (full) return `You have ${messages.length} unread OpenCadre message(s). ${fullMailNote()} Then carry on.\n${full}`;
+/** `unread`: everything unread there, low mail and all, shown whole when it fits; null when not known. A chat told not to
+ * fetch its mail must be told all of it: answering a thread marks its older messages read.
+ * The notice a session reads, in the words the other watchers use. */
+export function notice(messages, unread) {
+  const full = unread ? mailInFull(unread) : null;
+  if (full) return `You have ${unread.length} unread OpenCadre message(s). ${fullMailNote()} Then carry on.\n${full}`;
   const preview = (s) => (String(s).length > PREVIEW_CHARS ? `${String(s).slice(0, PREVIEW_CHARS)}…` : String(s)).replace(/\s+/g, " ");
   const lines = messages.slice(0, MAX_PREVIEWS).map((m) => `- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
   if (messages.length > MAX_PREVIEWS) lines.push(`…and ${messages.length - MAX_PREVIEWS} more`);
@@ -158,8 +160,17 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
         if (res.ok) s.shown = (s.shown ?? []).filter((m) => !ids.includes(m));
       } catch { /* the next turn end tries again */ }
     }
-    const noteShown = (s, messages) => {
-      if (mailInFull(messages)) s.shown = [...(s.shown ?? []), ...messages.map((m) => m.id)];
+    const noteShown = (s, unread) => {
+      if (!unread || !mailInFull(unread)) return;
+      for (const m of unread) s.announced.add(m.id);
+      s.shown = [...(s.shown ?? []), ...unread.map((m) => m.id)];
+    };
+    /** Everything unread and not yet shown whole, or null when the hub doesn't say. */
+    const allUnread = async (sessionID) => {
+      try {
+        const { messages } = await peek(sessionID);
+        return messages?.filter((m) => !state(sessionID).shown?.includes(m.id)) ?? null;
+      } catch { return null; }
     };
 
     const prompt = async (sessionID, text) => {
@@ -215,12 +226,17 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
           const fresh = real(got.messages).filter((m) => !s.announced.has(m.id));
           if (got.messages.length) s.afterId = got.messages.at(-1).id ?? s.afterId;
           if (fresh.length === 0) continue;
+          const unread = await allUnread(sessionID);
+          if (!current()) {
+            // A turn began: its end peeks everything unread, so nothing here is lost.
+            break;
+          }
           for (const m of fresh) s.announced.add(m.id);
           s.idle = false; // the prompt starts a turn
           try {
             const busy = s.busy;
-            await prompt(sessionID, notice(fresh));
-            noteShown(s, fresh);
+            await prompt(sessionID, notice(fresh, unread?.length ? unread : null));
+            noteShown(s, unread?.length ? unread : null);
             s.shownAt = busy;
             break;
           } catch {
@@ -275,6 +291,10 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
             s.controller?.abort();
             return;
           }
+          if (event.type === "session.error") {
+            state(sessionID).failed = true;
+            return;
+          }
           if (event.type !== "session.idle") return;
           const s = state(sessionID);
           // A turn that starts while this asks Kilo about the session wins: it is no longer idle (review of 91c617a, N1).
@@ -284,7 +304,10 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
           s.idle = true;
           s.lastActive = now();
           // Only after a turn that began since the mail was written in: Kilo can repeat an idle event.
-          if (s.shown?.length && s.busy !== s.shownAt) await markShown(sessionID);
+          // A turn that failed may not have reached the model, so its mail stays unread until one succeeds.
+          const failed = s.failed;
+          s.failed = false;
+          if (s.shown?.length && s.busy !== s.shownAt && !failed) await markShown(sessionID);
           let got = {};
           try {
             got = await peek(sessionID);
@@ -297,8 +320,9 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
             for (const m of fresh) s.announced.add(m.id);
             s.idle = false;
             try {
-              await prompt(sessionID, notice(fresh));
-              noteShown(s, fresh);
+              const whole = unread.filter((m) => !s.shown?.includes(m.id));
+              await prompt(sessionID, notice(fresh, whole));
+              noteShown(s, whole);
               s.shownAt = busy;
               return;
             } catch {

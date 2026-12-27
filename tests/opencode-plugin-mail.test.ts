@@ -16,7 +16,7 @@ import { tmpDir } from "./helpers/tmp.js";
 
 describe("mail.js: one step of the wait loop", () => {
   it("unread mail wakes the chat once, and the loop waits after the newest id", () => {
-    expect(nextStep({ status: 200, body: { messages: [{ id: "m1" }, { id: "m2" }] } })).toEqual({ action: "wake", count: 2, messages: [{ id: "m1" }, { id: "m2" }], afterId: "m2" });
+    expect(nextStep({ status: 200, body: { messages: [{ id: "m1" }, { id: "m2" }] } })).toEqual({ action: "wake", count: 2, afterId: "m2" });
   });
   it("nothing new: wait again", () => expect(nextStep({ status: 200, body: { messages: [] } })).toEqual({ action: "wait" }));
   it("no session for this chat yet (401), or the hub unreachable (0): back off quietly", () => {
@@ -47,7 +47,7 @@ describe("mail.js: one step of the wait loop", () => {
   it("mail not worth a turn: wait on, but after its id, so the hub does not hand it back at once", () => {
     const quiet = [{ id: "m1", priority: "low", body: "numbers are up" }, { id: "m2", priority: "medium", body: "Thanks, got it." }];
     expect(nextStep({ status: 200, body: { messages: quiet } })).toEqual({ action: "wait", afterId: "m2" });
-    expect(nextStep({ status: 200, body: { messages: [...quiet, { id: "m3", priority: "medium", body: "please review" }] } })).toMatchObject({ action: "wake", count: 1, messages: [{ id: "m3" }], afterId: "m3" });
+    expect(nextStep({ status: 200, body: { messages: [...quiet, { id: "m3", priority: "medium", body: "please review" }] } })).toEqual({ action: "wake", count: 1, afterId: "m3" });
   });
   it("its copy of the filter and the reply rule matches scripts/pure-ack.mjs", () => {
     expect(wakeText(1)).toContain(shared.REPLY_RULE);
@@ -150,22 +150,30 @@ describe("the plugin: waits on the hub and wakes the chat, once, from the right 
   }
 
   it("mail that fits is written whole into the chat, and marked read only once a turn there has ended", async () => {
-    hub = await standInHub({ mailFor: { ses_A: [{ id: "m1", thread_id: "1a2b3c4d-0000", from_agent_name: "Ada", priority: "medium", body: "please rebase" } as { id: string }] } });
+    hub = await standInHub({ mailFor: { ses_A: [{ id: "m1", thread_id: "1a2b3c4d-0000", from_agent_name: "Ada", priority: "medium", body: "please rebase" } as { id: string },
+      { id: "m2", thread_id: "1a2b3c4d-0000", from_agent_name: "Ada", priority: "low", body: "FYI: the key rotates tonight" } as { id: string }] } });
     const plugin = await loadPlugin(await homeWith(hub.url));
     const a = fakeContext({ directory: process.cwd(), projectId: PROJECT }, { ses_A: PROJECT });
-    cleanups.push((await plugin.setup(a.ctx))!);
+    // Another project's instance in the same process hears the same events, and must leave this chat's mail alone.
+    const other = fakeContext({ directory: tmpDir("oc-other-project-"), projectId: "proj-other" }, { ses_A: PROJECT });
+    for (const f of [other, a]) cleanups.push((await plugin.setup(f.ctx))!);
     a.push({ type: "message.updated", properties: { sessionID: "ses_A" } });
     expect(await until(() => a.synthetic.length === 1)).toBe(true);
     expect(a.synthetic[0].text).toContain("  > please rebase");
+    expect(a.synthetic[0].text).toContain("  > FYI: the key rotates tonight");
     expect(a.synthetic[0].text).toContain("don't call get_messages");
     a.push({ type: "message.updated", properties: { sessionID: "ses_A" } });
     await new Promise((r) => setTimeout(r, 200));
     expect(hub.consumed).toEqual([]);
-    a.push({ type: "session.idle", properties: { sessionID: "ses_A" } });
+    // A turn that failed, and the idle event that follows it, prove nothing.
+    for (const type of ["session.execution.failed", "session.idle"]) a.push({ type, properties: { sessionID: "ses_A" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(hub.consumed).toEqual([]);
+    for (const f of [other, a]) f.push({ type: "session.idle", properties: { sessionID: "ses_A" } });
     expect(await until(() => hub.consumed.length === 1)).toBe(true);
     a.push({ type: "session.idle", properties: { sessionID: "ses_A" } });
     await new Promise((r) => setTimeout(r, 200));
-    expect(hub.consumed).toEqual([{ session: "ses_A", messageIds: ["m1"] }]);
+    expect(hub.consumed).toEqual([{ session: "ses_A", messageIds: ["m1", "m2"] }]);
   });
 
   it("two instances in one process (same project, two folders): mail wakes the chat exactly once, resolve-only", async () => {

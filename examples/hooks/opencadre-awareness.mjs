@@ -157,15 +157,16 @@ if (dialectFor(client).output === "cursor" && input.hook_event_name === "afterAg
   }
   silent();
 }
+const readCursorNote = () => {
+  try {
+    const { generation, text } = JSON.parse(readFileSync(cursorNote(), "utf8"));
+    if (generation === input.generation_id) input.closing_message = text;
+    return true;
+  } catch { return false; /* this Cursor has not sent one */ }
+};
 if (dialectFor(client).output === "cursor" && input.hook_event_name === "stop") {
   // The two hooks may overlap, so give the first a moment. `closing_message` stays unset when it never came.
-  for (let tries = 0; tries < 8; tries++) {
-    try {
-      const { generation, text } = JSON.parse(readFileSync(cursorNote(), "utf8"));
-      if (generation === input.generation_id) { input.closing_message = text; break; }
-    } catch { break; /* this Cursor has not sent one */ }
-    await new Promise((r) => setTimeout(r, 100));
-  }
+  for (let tries = 0; tries < 8 && readCursorNote() && input.closing_message === undefined; tries++) await new Promise((r) => setTimeout(r, 100));
 }
 // The canonical (Claude Code) name for this harness's event, or null for one we do not handle.
 const event = hookEvent(client, input);
@@ -287,8 +288,14 @@ if ([client].flat().includes("claude-code")) {
   else if (event === "SessionStart" && input.source === "clear") noteCleared(stateDir, turnSeat, sessionId);
 }
 /** Answers written in the closing message (pure-ack.mjs closingReplies). */
-const written = event === "Stop" ? closingReplies(closingText(input)) : { replies: [], missed: [] };
+let written = event === "Stop" ? closingReplies(closingText(input)) : { replies: [], missed: [] };
 const mailNote = () => readMailShown(stateDir, mailKey, sessionId);
+if (event === "Stop" && dialectFor(client).output === "cursor" && written.replies.length === 0 && Object.keys(mailNote().offers).length > 0) {
+  // What came may be an earlier message of this turn, with the last one's hook still running.
+  await new Promise((r) => setTimeout(r, 600));
+  readCursorNote();
+  written = closingReplies(closingText(input));
+}
 // A stop that a hook already continued is let go, unless mail shown in full still has to be marked read or answered (below).
 if (continuedStop) {
   const { pending, offers, sending } = mailNote();
@@ -306,24 +313,37 @@ async function sendClosingReplies(refused) {
   const offered = Object.keys(note.offers);
   if (!note.everOffered) return ""; // never offered here: an ordinary sentence that looks like one
   const failed = lost.map((id) => `${id.slice(0, 8)}: this hook was stopped while sending it, so it may or may not have arrived`);
-  const handled = new Set(note.handled);
-  const once = (...what) => { // whether this is the first time, noting it
-    const tag = createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 16);
-    return !handled.has(tag) && Boolean(handled.add(tag));
+  const now = Date.now();
+  const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+  // In a run of continued stops each thread is reported once, and one just answered is only being mentioned: anything more
+  // would keep the chat going. A tool with no continued flag (stopGuard) is in such a run for 10 minutes after a report.
+  const before = note.answered;
+  const continued = continuedStop || (Boolean(dialectFor(client).stopGuard) && Object.values(before.told ?? {}).some((at) => now - at < 600_000));
+  const since = continued ? before.since ?? 0 : now;
+  const told = continued ? { ...before.told } : {};
+  const sent = { ...before.sent };
+  const tell = (key, text) => {
+    if (told[key]) return;
+    told[key] = now;
+    failed.push(text);
   };
   const send = new Map();
   for (const { ref, body } of written.replies) {
     const match = offered.filter((id) => id.startsWith(ref));
-    if (match.length === 1 && body) { send.set(match[0], [...(send.get(match[0]) ?? []), body]); once(ref, body); }
-    else if (once(ref, body)) failed.push(`${ref}: ${match.length === 1 ? "the answer was empty" : "no mail on that thread was shown to you this turn"}`);
+    if (match.length === 1 && body) send.set(match[0], [...(send.get(match[0]) ?? []), body]);
+    else if (match.length === 1) tell(ref, `${ref}: the answer was empty`);
+    // Just answered: in this run of stops, or by a second copy of this hook at the same stop.
+    else if (sent[ref] && (continued ? sent[ref].at >= since : sent[ref].tag === hash(body) && now - sent[ref].at < 10_000)) continue;
+    else tell(ref, `${ref}: no mail on that thread was shown to you this turn`);
   }
-  if (offered.length > 0) for (const line of written.missed) if (once(line)) failed.push(`"${line}": not a reply line with a thread, outside a code block`);
-  if (offered.length > 0 && closingText(input) === null && once("no closing message", offered, Object.values(note.offers))) {
-    failed.push(`${offered.map((id) => id.slice(0, 8)).join(", ")}: this tool did not pass on your closing message, so any answer in it was not sent`);
+  if (offered.length > 0) for (const line of written.missed) tell(hash(line), `"${line}" and what follows it: not a reply line with a thread, outside a code block`);
+  if (offered.length > 0 && closingText(input) === null) {
+    tell("none", `${offered.map((id) => id.slice(0, 8)).join(", ")}: this tool did not pass on your closing message, so any answer in it was not sent`);
   }
   const refusal = refused ?? (send.size > 0 && !repliesUnasked({ client: hookClient, payload: input, cwd: hookCwd(input) }) ? "this chat's settings now ask before a reply" : null);
-  const now = Date.now();
-  const saved = noteMailShown(stateDir, mailKey, sessionId, { offers: {}, handled: [...handled].slice(-100), sending: refusal ? {} : Object.fromEntries([...send.keys()].map((id) => [id, now])) });
+  if (!refusal) for (const [id, bodies] of send) sent[id.slice(0, 8)] = { tag: hash(bodies.join("\n\n")), at: now };
+  const recent = (map) => Object.fromEntries(Object.entries(map).slice(-50));
+  const saved = noteMailShown(stateDir, mailKey, sessionId, { offers: {}, answered: { sent: recent(sent), told: recent(told), since }, sending: refusal ? {} : Object.fromEntries([...send.keys()].map((id) => [id, now])) });
   await Promise.all([...send].map(async ([id, bodies]) => {
     const ref = id.slice(0, 8), body = bodies.join("\n\n"), answering = note.offers[id];
     if (refusal) return failed.push(`${ref}: ${refusal}`);

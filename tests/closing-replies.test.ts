@@ -91,6 +91,9 @@ describe("closingReplies", () => {
   });
   it("an answer meant for someone else is not sent to the agent above it", () => {
     expect(closingReplies("Reply to Ada (1a2b3c4d): yes\nReply to Bo [99999999]: the secret")).toEqual({ replies: [{ ref: "1a2b3c4d", body: "yes" }], missed: ["Reply to Bo [99999999]: the secret"] });
+    // Words that only mention a reply and a commit are part of the answer.
+    const body = "Two things:\nReply to PR 12 about deadbeef is posted.\nBlocker: do NOT merge main.";
+    expect(closingReplies(`Reply to Ada (1a2b3c4d): ${body}`)).toEqual({ replies: [{ ref: "1a2b3c4d", body }], missed: [] });
   });
   it("stays fast on hostile text", () => {
     const start = Date.now();
@@ -217,6 +220,14 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     await said("g2", `Done.\nReply to Sender (${m.ref}): yes`);
     expect(await end("g2", 1)).toBe("");
     expect(answers(s)).toEqual(["yes"]);
+    // An earlier message of the turn came first, and the last one's hook runs while `stop` does.
+    await reply(s.orgId, s.peer, m.id, "and the docs?");
+    await said("g2b", "done");
+    expect(await end("g2b", 0)).toContain("and the docs?");
+    await said("g2c", "Let me check.");
+    const [atStop] = await Promise.all([end("g2c", 1), new Promise((r) => setTimeout(r, 150)).then(() => said("g2c", `Reply to Sender (${m.ref}): written`))]);
+    expect(atStop).toBe("");
+    expect(answers(s)).toEqual(["yes", "written"]);
     // Offered, but the closing message of the next turn never arrives: said, not lost.
     await reply(s.orgId, s.peer, m.id, "and the tests?");
     await said("g3", "done");
@@ -291,14 +302,42 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     expect(answers(s), "the same words, for a new question").toEqual(["yes", "yes"]);
   });
 
-  it("an offer is good for one turn: a later draft is not sent, and the agent is told once", async () => {
+  it("an offer is good for one turn: a later draft is not sent, and the agent is told, without a loop", async () => {
     const s = setup("Closing Later Org"), m = await mail(s);
     await stop(s, "done");
     await stop(s, "Looking into it.", { stop_hook_active: true });
     const draft = `Draft for you to check:\nReply to Sender (${m.ref}): we will pay 500`;
     expect(told(await stop(s, draft))).toContain("no mail on that thread was shown to you this turn");
-    expect((await stop(s, draft)).out).toBe("");
+    for (const again of [draft, `${draft} at most`]) expect((await stop(s, again, { stop_hook_active: true })).out).toBe("");
     expect(answers(s)).toEqual([]);
+  });
+
+  it("mentioning an answer that just went out does not keep the chat going", async () => {
+    const s = setup("Closing Recap Org"), m = await mail(s);
+    await stop(s, "done");
+    await stop(s, `Reply to Sender (${m.ref}): yes`, { stop_hook_active: true });
+    for (const recap of ["already sent", "sent earlier: yes"]) expect((await stop(s, `Reply to Sender (${m.ref}): ${recap}`, { stop_hook_active: true })).out).toBe("");
+    expect(answers(s)).toEqual(["yes"]);
+  });
+
+  it("the same short words for later mail that was not shown whole are reported, not dropped", async () => {
+    const s = setup("Closing Same Words Org"), m = await mail(s);
+    await stop(s, "done");
+    await stop(s, `Reply to Sender (${m.ref}): Done.`, { stop_hook_active: true });
+    await reply(s.orgId, s.peer, m.id, "x".repeat(3000));
+    const file = path.join(s.state, readdirSync(s.state, { recursive: true }).map(String).find((f) => /mail-shown.*\.json$/.test(f))!);
+    const note = JSON.parse(readFileSync(file, "utf8"));
+    note.answered.sent[m.ref].at -= 60_000; // a minute later
+    writeFileSync(file, JSON.stringify(note));
+    expect(told(await stop(s, `Reply to Sender (${m.ref}): Done.`))).toContain("no mail on that thread was shown to you this turn");
+  });
+
+  it("the final answer goes out after an interim one with the reply tool", async () => {
+    const s = setup("Closing Interim Org"), m = await mail(s, "is it green?");
+    await stop(s, "done");
+    await reply(s.orgId, s.me, m.id, "Looking, will report.");
+    await stop(s, `Reply to Sender (${m.ref}): No, it is RED. Do not merge.`, { stop_hook_active: true });
+    expect(answers(s)).toEqual(["Looking, will report.", "No, it is RED. Do not merge."]);
   });
 
   it("a wrong thread, an empty answer or a line in a code block is told once, never dropped, and cannot loop", async () => {
@@ -316,7 +355,7 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     const s = setup("Closing Both Org"), m = await mail(s);
     await stop(s, "done");
     await reply(s.orgId, s.me, m.id, "merged at abc123");
-    expect((await stop(s, `- Reply to Sender (${m.ref}): sent, merged at abc123`, { stop_hook_active: true })).out).toBe("");
+    expect((await stop(s, `- Reply to Sender (${m.ref}): Merged at  abc123`, { stop_hook_active: true })).out).toBe("");
     expect(answers(s)).toEqual(["merged at abc123"]);
   });
 

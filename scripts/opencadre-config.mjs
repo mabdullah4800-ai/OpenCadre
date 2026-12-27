@@ -1657,7 +1657,7 @@ function writeNote(dir, kind, seat, session, note) {
 }
 const isRecent = (at, ms) => Date.now() - at < ms;
 
-const answersOf = (note) => (note?.offers ? { offers: note.offers, handled: note.handled ?? [], sending: note.sending ?? {} } : {});
+const answersOf = (note) => (note?.offers ? { offers: note.offers, answered: note.answered ?? {}, sending: note.sending ?? {} } : {});
 
 /** `pending`: shown to this session, not proven. `settled`: that, and all mail marked read: never shown to it again.
  * `elsewhere`: shown to another chat of the seat in the last 10 minutes and not proven. That chat's first tool call settles
@@ -1676,13 +1676,14 @@ export function readMailShown(dir, seat, session) {
     elsewhere: new Set(others.filter(([id, at]) => isRecent(at, 10 * MINUTE_MS) && !settled.has(id)).map(([id]) => id)),
     justMarked: done.filter(([, at]) => isRecent(at, 15 * MINUTE_MS)).map(([id]) => id),
     // Answers in the closing message. `offers`: { threadId: id of the newest message shown on it }, good for one turn.
-    // `handled`: hashes of the answers sent or reported, so each is dealt with once. `sending`: { threadId: when } while one is on its way.
+    // `answered`: { sent: { ref: { tag, at } }, told: { ref or line: at }, since }, so none is sent or reported twice in one
+    // run of continued stops, which began at `since`. `sending`: { threadId: when } while one is on its way.
     // `everOffered`: whether this session was ever offered it, so a line that looks like an answer may be meant as one.
-    everOffered: Boolean(own?.offers), offers: own?.offers ?? {}, handled: own?.handled ?? [], sending: own?.sending ?? {},
+    everOffered: Boolean(own?.offers), offers: own?.offers ?? {}, answered: own?.answered ?? {}, sending: own?.sending ?? {},
   };
 }
 /** Notes ids for this session: `shown` become pending, `marked` move from pending to done. Returns false when it could not
- * be saved: the caller must then not claim the mail was shown in full. `offers`, `handled` and `sending` replace what is
+ * be saved: the caller must then not claim the mail was shown in full. `offers`, `answered` and `sending` replace what is
  * noted under those names (readMailShown). */
 export function noteMailShown(dir, seat, session, { shown = [], marked = [], ...answers }) {
   const own = readNotes(dir, "mail-shown", seat).find((n) => n.session === session);
