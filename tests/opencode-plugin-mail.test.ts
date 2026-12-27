@@ -66,9 +66,16 @@ describe("mail.js: one step of the wait loop", () => {
  * request not already past it (`afterId`), as the real hub does; `statusFor` overrides the status for a session. */
 async function standInHub({ mailFor = {} as Record<string, Array<{ id: string }>>, statusFor = {} as Record<string, number> } = {}) {
   const seen: Array<{ session: string; project: string | undefined; resolveOnly: string | undefined; probe: string | undefined; query: string }> = [];
+  const consumed: Array<{ session: string; messageIds: string[] }> = [];
   const server = http.createServer((req, res) => {
     const session = String(req.headers["x-opencadre-session"]);
     const url = new URL(req.url!, "http://x");
+    if (url.pathname === "/v1/messages/consume") {
+      let sent = "";
+      req.on("data", (d) => (sent += d));
+      req.on("end", () => { consumed.push({ session, messageIds: JSON.parse(sent).messageIds }); res.writeHead(200, { "content-type": "application/json" }).end("{}"); });
+      return;
+    }
     seen.push({ session, project: req.headers["x-opencadre-project"] as string | undefined, resolveOnly: req.headers["x-opencadre-resolve-only"] as string | undefined, probe: req.headers["x-opencadre-probe"] as string | undefined, query: url.search });
     const status = statusFor[session] ?? 200;
     // PEEK semantics, like the real hub: unread mail stays unread, so every request that is not already past a message
@@ -81,7 +88,7 @@ async function standInHub({ mailFor = {} as Record<string, Array<{ id: string }>
     setTimeout(() => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(status === 200 ? { messages } : { error: "x" })), messages.length ? 0 : 50);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen, close: () => new Promise<void>((r) => { server.closeAllConnections?.(); server.close(() => r()); }) };
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen, consumed, close: () => new Promise<void>((r) => { server.closeAllConnections?.(); server.close(() => r()); }) };
 }
 
 /** A home with this computer's credential and the real helpers the plugin imports (opencadre-config.mjs & co). */
@@ -141,6 +148,36 @@ describe("the plugin: waits on the hub and wakes the chat, once, from the right 
     const url = `${pathToFileURL(path.join(process.cwd(), "scripts", "opencode-plugin", "index.js")).href}?t=${Date.now()}${Math.random()}`;
     return (await import(url)).default as { id: string; setup: (ctx: unknown) => Promise<(() => void) | undefined> };
   }
+
+  it.each([["says when a turn begins", true], ["does not", false]])("mail that fits is written whole into the chat, and marked read only once a turn that had it ended (an OpenCode that %s)", async (_, starts) => {
+    const turn = (...ends: string[]) => [...(starts ? ["session.execution.started"] : []), ...ends].map((type) => ({ type, properties: { sessionID: "ses_A" } }));
+    hub = await standInHub({ mailFor: { ses_A: [{ id: "m1", thread_id: "1a2b3c4d-0000", from_agent_name: "Ada", priority: "medium", body: "please rebase" } as { id: string },
+      { id: "m2", thread_id: "1a2b3c4d-0000", from_agent_name: "Ada", priority: "low", body: "FYI: the key rotates tonight" } as { id: string }] } });
+    const plugin = await loadPlugin(await homeWith(hub.url));
+    const a = fakeContext({ directory: process.cwd(), projectId: PROJECT }, { ses_A: PROJECT });
+    // Another project's instance in the same process hears the same events, and must leave this chat's mail alone.
+    const other = fakeContext({ directory: tmpDir("oc-other-project-"), projectId: "proj-other" }, { ses_A: PROJECT });
+    for (const f of [other, a]) cleanups.push((await plugin.setup(f.ctx))!);
+    a.push(starts ? turn()[0] : { type: "message.updated", properties: { sessionID: "ses_A" } });
+    expect(await until(() => a.synthetic.length === 1)).toBe(true);
+    expect(a.synthetic[0].text).toContain("  > please rebase");
+    expect(a.synthetic[0].text).toContain("  > FYI: the key rotates tonight");
+    expect(a.synthetic[0].text).toContain("don't call get_messages");
+    a.push({ type: "message.updated", properties: { sessionID: "ses_A" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(hub.consumed).toEqual([]);
+    // The turn that was already running when the mail was admitted ends.
+    if (starts) for (const type of ["session.execution.succeeded", "session.idle"]) a.push({ type, properties: { sessionID: "ses_A" } });
+    // A turn that failed, and the idle event that follows it, prove nothing.
+    for (const e of turn("session.execution.failed", "session.idle")) a.push(e);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(hub.consumed).toEqual([]);
+    for (const f of [other, a]) for (const e of turn("session.idle")) f.push(e);
+    expect(await until(() => hub.consumed.length === 1)).toBe(true);
+    a.push({ type: "session.idle", properties: { sessionID: "ses_A" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(hub.consumed).toEqual([{ session: "ses_A", messageIds: ["m1", "m2"] }]);
+  });
 
   it("two instances in one process (same project, two folders): mail wakes the chat exactly once, resolve-only", async () => {
     hub = await standInHub({ mailFor: { ses_A: [{ id: "m1" }] } });

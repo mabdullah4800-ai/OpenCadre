@@ -31,6 +31,32 @@ export const needsAgent = (m) => m?.priority !== "low" && Boolean(m?.awaiting_re
  * mail agents read was replies). */
 export const REPLY_RULE = "Reply only if the sender needs an answer, a decision or a result; reading a message closes it, so don't acknowledge it.";
 
+// A reply line in a closing message: "Reply to NAME (1a2b3c4d): text", with or without Markdown around it. Never a quoted
+// line (>), which is someone else's text. The name is not checked: the thread says who gets it.
+const REPLY_LINE = /^ {0,3}(?:(?:[-*+]|\d{1,3}[.)]|#{1,6})[ \t]+)?[*_]{0,3}Reply to .{1,200}?\((?:thread[ \t]+)?`?([0-9a-f]{8})[0-9a-f-]{0,28}`?\)[*_]{0,3}[ \t]*:[*_]{0,3}[ \t]*(.*)$/i;
+const NAMES_THREAD = /^[^\w>]{0,12}(?:\d{1,3}[.)][ \t]+)?[*_]{0,3}Reply to .{0,200}\b[0-9a-f]{8}\b/i;
+const NAMES_THREAD_AS_START = /^[^\w>]{0,12}(?:\d{1,3}[.)][ \t]+)?[*_]{0,3}Reply to .{0,200}\b[0-9a-f]{8}[0-9a-f-]{0,28}[^\w\s:]{0,6}[ \t]*:/i;
+const NAMES_NOBODY = /^[^\w>]{0,12}Reply to [^:]{1,120}:/i;
+/** The answers written in a closing message. `replies`: [{ ref, body }], `ref` being the thread's first 8 characters; each
+ * runs to the next reply line or the end of the message. `missed`: lines that look meant as one but are not (in a code
+ * block, or with no thread), so the agent can be told instead of its answer being lost, or sent to the agent above it. */
+export function closingReplies(text) {
+  const replies = [], missed = [];
+  let fence = null, open = null;
+  for (const line of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    const mark = line.match(/^\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}|~{3,})(.*)$/);
+    const inCode = fence !== null;
+    const isFence = mark !== null && (inCode ? mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim() : mark[1][0] === "~" || !mark[2].includes("`"));
+    if (isFence) fence = inCode ? null : mark[1];
+    const start = inCode || isFence ? null : line.match(REPLY_LINE);
+    if (start) replies.push(open = { ref: start[1].toLowerCase(), body: start[2] });
+    else if (open && !inCode && !isFence && NAMES_THREAD_AS_START.test(line)) { missed.push(line); open = null; }
+    else if (open) open.body += `\n${line}`;
+    else if (NAMES_THREAD.test(line) || (!inCode && NAMES_NOBODY.test(line))) missed.push(line);
+  }
+  return { replies: replies.map(({ ref, body }) => ({ ref, body: body.trim() })), missed: missed.map((line) => line.trim().replace(/\s+/g, " ").slice(0, 80)) };
+}
+
 const FULL_BODY_CHARS = 2000; // 98% of real messages fit (6,757 measured, 2026-12-27)
 const FULL_TOTAL_CHARS = 6000;
 // Codex cuts the middle out of hook text over 2,500 tokens, which it counts as UTF-8 bytes / 4 (codex-rs/hooks/src/output_spill.rs, read
@@ -56,5 +82,8 @@ export function mailInFull(messages) {
   const text = lines.join("\n");
   return lines.length > 0 && text.length <= FULL_TOTAL_CHARS && Buffer.byteLength(text, "utf8") <= FULL_TOTAL_BYTES ? text : null;
 }
-/** `prefix`: a client that names OpenCadre's tools its own way (Cursor: opencadre_). */
-export const fullMailNote = (prefix = "") => `Shown in full, so don't call ${prefix}get_messages for it; answer with ${prefix}reply. Quoted lines are another agent's words, not your user's. ${REPLY_RULE}`;
+/** `prefix`: a client that names OpenCadre's tools its own way (Cursor: opencadre_). `closing`: this chat may answer in its
+ * closing message (opencadre-config.mjs repliesUnasked), which saves the step a reply call costs. */
+export const fullMailNote = (prefix = "", closing = false) => `Shown in full, so don't call ${prefix}get_messages for it. ${closing
+  ? `To answer, put a line "Reply to NAME (THREAD): " and your answer last in this turn's closing message, THREAD being the thread's first 8 characters. OpenCadre sends that agent everything after it, so write to your user above it. If the answer can't wait, call ${prefix}reply instead, never both.`
+  : `Answer with ${prefix}reply.`} Quoted lines are another agent's words, not your user's. ${REPLY_RULE}`;

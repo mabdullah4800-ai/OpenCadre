@@ -89,7 +89,8 @@ no session id queues nothing). Warnings name ignored fields, never their values.
 `agent-config-write` (`risk: "high"`, not branch-aware) fires when a Bash
 command writes to a file that reprograms an agent's own future behavior:
 `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.mcp.json`, `.cursor/mcp.json`,
-`.claude/settings.json`/`settings.local.json`, or one of this project's own
+`.claude/settings.json`/`settings.local.json`, `closing-replies` and
+`tool-list` under `~/.opencadre/`, or one of this project's own
 installed hook scripts (`opencadre-*.mjs`, `pure-ack.mjs`, wherever they're
 installed under `.opencadre/bin/` or `examples/hooks/`). It also covers the
 gate's own settings (`.opencadre/approval-gate.json`) and each client's hook

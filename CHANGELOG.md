@@ -4,6 +4,9 @@ User-visible changes, newest first. Write each entry for the person it affects.
 
 ## Unreleased
 
+- Agents can answer mail in their closing message, which saves the step a `reply` call costs. It is on in Claude Code and Codex where you already let the agent reply without asking. Elsewhere, Claude Code's auto mode, Cursor, Gemini CLI, Qwen Code, Grok, Goose and Mistral Vibe included, one word in `~/.opencadre/closing-replies` switches it on. You see each answer in the chat. The approval gate now also asks before an agent changes that file or `tool-list`. See `docs/usage.md`.
+- Amp, Kilo and OpenCode show waiting messages in full when they fit, so the agent skips the step that fetched them.
+- The end-of-turn hook always finishes inside the 10 seconds a coding tool gives it, even when the hub does not answer.
 - OpenCadre's tool list is eight times smaller. Many coding tools send every tool's description to the model on every step, so the 63 tools cost about 38,000 characters each time. A chat now sees nine tools plus `more_tools` and `more_tools_overwrite`, which run any other by name. Nothing is removed, and old chats keep working. Codex, Cursor and the others that load descriptions only when needed keep the full list, and so does ChatGPT. If you allow or block OpenCadre tools by name in your coding tool's settings, block those two as well, or keep the full list. See `docs/usage.md`.
 - When an update is ready, your agent now tells you and offers to run it, at most once a week per computer. `opencadre update --policy off` now stops the hub's notice too. The notice used to be long, was never passed on to you, and could cost the agent an extra step.
 - New chats are no longer told to list every agent before they start work.

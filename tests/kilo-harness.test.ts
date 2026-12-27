@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { db } from "../src/db.js";
 import { STAMP_FIELD, stampActive, verifyStamp } from "../scripts/opencadre-config.mjs";
 import {
   childEnv, CLI, computerCredential, enableProject, gitProject, liveSessions, mintDevice, operatorWorkspace, ProxyProcess, runNode, startHub, tempDir, WORD_NAME,
@@ -165,10 +166,10 @@ describe("Kilo Code, installed by connect, against a real hub", { timeout: 120_0
 
   const agentOf = async (task: string) => ((await liveSessions(hub.url, operatorKey, deviceId)) as Array<{ agentName: string; currentTask?: string }>)
     .find((r) => r.currentTask === task)!.agentName;
-  const send = async (toAgent: string, body: string) => {
+  const send = async (toAgent: string, body: string, priority = "high") => {
     const sent = await fetch(`${hub.url}/v1/messages`, {
       method: "POST", headers: { authorization: `Bearer ${operatorKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ toAgent, body, priority: "high" }),
+      body: JSON.stringify({ toAgent, body, priority }),
     });
     expect(sent.status).toBe(201);
   };
@@ -176,16 +177,29 @@ describe("Kilo Code, installed by connect, against a real hub", { timeout: 120_0
   it("MAIL: unread mail when a session goes idle starts ONE turn with the notice; the other session is left alone", async () => {
     await event("session.status", { sessionID: "ses_aaaa", status: { type: "busy" } });
     await send(await agentOf("session A at work"), "kilo, please look");
+    await send(await agentOf("session A at work"), "FYI: the key rotates tonight", "low");
     await event("session.idle", { sessionID: "ses_aaaa" });
     expect(promptedTo("ses_aaaa")).toHaveLength(1);
-    expect(promptedTo("ses_aaaa")[0].text).toMatch(/You have 1 unread OpenCadre message\(s\)[\s\S]*kilo, please look/);
+    // Low mail too: a chat told not to fetch its mail must be told all of it.
+    expect(promptedTo("ses_aaaa")[0].text).toMatch(/You have 2 unread OpenCadre message\(s\)[\s\S]*kilo, please look[\s\S]*the key rotates tonight/);
+    // Whole, so the chat needs no step to fetch it; unread at the hub until a turn has run with it, not on a repeated idle event.
+    const isRead = () => (db.prepare("SELECT read_at FROM messages WHERE body = 'kilo, please look'").get() as { read_at: string | null }).read_at !== null;
+    expect(promptedTo("ses_aaaa")[0].text).toContain("  > kilo, please look");
+    await event("session.idle", { sessionID: "ses_aaaa" });
+    expect(isRead()).toBe(false);
     await event("session.idle", { sessionID: "ses_bbbb" });
     expect(promptedTo("ses_bbbb")).toEqual([]);
+    // A turn that failed may not have reached the model.
+    await event("session.status", { sessionID: "ses_aaaa", status: { type: "busy" } });
+    await event("session.error", { sessionID: "ses_aaaa" });
+    await event("session.idle", { sessionID: "ses_aaaa" });
+    expect(isRead()).toBe(false);
     // The prompted turn runs and ends without reading the mail: it is not announced twice.
     await event("session.status", { sessionID: "ses_aaaa", status: { type: "busy" } });
     await event("session.idle", { sessionID: "ses_aaaa" });
     await new Promise((r) => setTimeout(r, 300));
     expect(promptedTo("ses_aaaa")).toHaveLength(1);
+    expect(isRead()).toBe(true);
   });
 
   it("IDLE WAKE: an idle session gets ONE prompt when new mail arrives, naming only the new mail", async () => {

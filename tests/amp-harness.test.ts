@@ -11,6 +11,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { db } from "../src/db.js";
 import { STAMP_FIELD, stampActive, verifyStamp } from "../scripts/opencadre-config.mjs";
 import {
   childEnv, CLI, computerCredential, enableProject, gitProject, liveSessions, mintDevice, operatorWorkspace, ProxyProcess, runNode, startHub, tempDir, WORD_NAME,
@@ -153,10 +154,10 @@ describe("Amp, installed by connect, against a real hub", { timeout: 120_000 }, 
 
   const agentOf = async (task: string) => ((await liveSessions(hub.url, operatorKey, deviceId)) as Array<{ agentName: string; currentTask?: string }>)
     .find((r) => r.currentTask === task)!.agentName;
-  const send = async (toAgent: string, body: string) => {
+  const send = async (toAgent: string, body: string, priority = "high") => {
     const sent = await fetch(`${hub.url}/v1/messages`, {
       method: "POST", headers: { authorization: `Bearer ${operatorKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ toAgent, body, priority: "high" }),
+      body: JSON.stringify({ toAgent, body, priority }),
     });
     expect(sent.status).toBe(201);
   };
@@ -166,9 +167,12 @@ describe("Amp, installed by connect, against a real hub", { timeout: 120_000 }, 
   const start = (thread: string, message: string) => amp.handlers["agent.start"]({ thread: { id: thread }, message, id: `m-${Math.random()}` });
   const appendedTo = (thread: string) => amp.appended.filter((a) => a.thread === thread);
 
+  const readAt = (body: string) => (db.prepare("SELECT read_at FROM messages WHERE body = ?").get(body) as { read_at: string | null }).read_at;
+
   it("MAIL: unread mail at the end of a user's turn continues it once, with the notice; the other thread is left alone", async () => {
     await start("T-aaaa", "hi");
     await send(await agentOf("thread A at work"), "amp, please look");
+    await send(await agentOf("thread A at work"), "FYI: the amp key rotates tonight", "low");
     const onA = await end("T-aaaa", "hi");
     expect(onA).toMatchObject({ action: "continue", maxContinuations: 1 });
     expect(onA!.userMessage).toMatch(/amp, please look/);
@@ -177,14 +181,20 @@ describe("Amp, installed by connect, against a real hub", { timeout: 120_000 }, 
     await start("T-aaaa", onA!.userMessage);
     await new Promise((r) => setTimeout(r, 600));
     expect(appendedTo("T-aaaa")).toEqual([]);
+    // Written whole, so the thread needs no step to fetch it; read at the hub only once that turn has ended (next test).
+    expect(onA!.userMessage).toContain("  > amp, please look");
+    expect(onA!.userMessage).toContain("  > FYI: the amp key rotates tonight");
+    expect(readAt("amp, please look")).toBeNull();
   });
 
   it("a reply that arrives DURING our continuation is delivered to the idle thread, not by a second continuation Amp would ignore", async () => {
     await send(await agentOf("thread A at work"), "the reply to your answer");
     // The continued turn ends. Continuing it again would be a second plugin continuation in a row, which Amp ignores.
     expect(await end("T-aaaa", "You have 1 unread OpenCadre message(s). Read them with get_messages…")).toBeUndefined();
+    expect(readAt("amp, please look")).not.toBeNull();
     await until(() => appendedTo("T-aaaa").length > 0);
     expect(appendedTo("T-aaaa")).toHaveLength(1);
+    expect(readAt("the reply to your answer")).toBeNull();
     expect(appendedTo("T-aaaa")[0].message).toMatchObject({ type: "user-message", content: expect.stringMatching(/the reply to your answer/) });
     expect(appendedTo("T-aaaa")[0].message.content).not.toMatch(/please look/);
   });

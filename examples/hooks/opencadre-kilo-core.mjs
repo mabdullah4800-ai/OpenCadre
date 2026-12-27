@@ -26,7 +26,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { explainDeviceCredential, isBillingReadOnly, isProjectNotEnabled, mintStamp, RESOLVE_ONLY_HEADER, resolveHub, STAMP_FIELD } from "../../scripts/opencadre-config.mjs";
-import { needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
+import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
 
 // The injectable default: a direct call whose options always end in windowsHide: true, so the child opens no console
 // window on Windows whatever the caller passes. A raw child_process function is never handed around (see
@@ -49,8 +49,12 @@ const MAX_FAILURES = 20;
 
 const real = (messages) => (Array.isArray(messages) ? messages : []).filter(needsAgent);
 
-/** The notice a session reads, in the words the other watchers use. */
-export function notice(messages) {
+/** `unread`: everything unread there, low mail and all, shown whole when it fits; null when not known. A chat told not to
+ * fetch its mail must be told all of it: answering a thread marks its older messages read.
+ * The notice a session reads, in the words the other watchers use. */
+export function notice(messages, unread) {
+  const full = unread ? mailInFull(unread) : null;
+  if (full) return `You have ${unread.length} unread OpenCadre message(s). ${fullMailNote()} Then carry on.\n${full}`;
   const preview = (s) => (String(s).length > PREVIEW_CHARS ? `${String(s).slice(0, PREVIEW_CHARS)}…` : String(s)).replace(/\s+/g, " ");
   const lines = messages.slice(0, MAX_PREVIEWS).map((m) => `- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
   if (messages.length > MAX_PREVIEWS) lines.push(`…and ${messages.length - MAX_PREVIEWS} more`);
@@ -143,6 +147,32 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
       return { messages: Array.isArray(messages) ? messages : [] };
     }
 
+    /** Marks mail read that was written whole into this chat, once a turn has run with it. A failure is tried again at the
+     * next turn end; until then the mail is unread at the hub, and is not announced twice. */
+    async function markShown(sessionID) {
+      const s = state(sessionID);
+      if (!s.shown?.length) return;
+      const ids = s.shown;
+      const id = identity(sessionID);
+      if (!id) return;
+      try {
+        const res = await fetchImpl(`${id.base}/v1/messages/consume`, { method: "POST", headers: { ...id.headers, "content-type": "application/json" }, body: JSON.stringify({ messageIds: ids }), signal: AbortSignal.timeout(PEEK_TIMEOUT_MS) });
+        if (res.ok) s.shown = (s.shown ?? []).filter((m) => !ids.includes(m));
+      } catch { /* the next turn end tries again */ }
+    }
+    const noteShown = (s, unread) => {
+      if (!unread || !mailInFull(unread)) return;
+      for (const m of unread) s.announced.add(m.id);
+      s.shown = [...(s.shown ?? []), ...unread.map((m) => m.id)];
+    };
+    /** Everything unread and not yet shown whole, or null when the hub doesn't say. */
+    const allUnread = async (sessionID) => {
+      try {
+        const { messages } = await peek(sessionID);
+        return messages?.filter((m) => !state(sessionID).shown?.includes(m.id)) ?? null;
+      } catch { return null; }
+    };
+
     const prompt = async (sessionID, text) => {
       await ctx.client.session.promptAsync({ path: { id: sessionID }, body: { parts: [{ type: "text", text }] } });
     };
@@ -196,10 +226,18 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
           const fresh = real(got.messages).filter((m) => !s.announced.has(m.id));
           if (got.messages.length) s.afterId = got.messages.at(-1).id ?? s.afterId;
           if (fresh.length === 0) continue;
+          const unread = await allUnread(sessionID);
+          if (!current()) {
+            // A turn began: its end peeks everything unread, so nothing here is lost.
+            break;
+          }
           for (const m of fresh) s.announced.add(m.id);
           s.idle = false; // the prompt starts a turn
           try {
-            await prompt(sessionID, notice(fresh));
+            const busy = s.busy;
+            await prompt(sessionID, notice(fresh, unread?.length ? unread : null));
+            noteShown(s, unread?.length ? unread : null);
+            s.shownAt = busy;
             break;
           } catch {
             for (const m of fresh) s.announced.delete(m.id);
@@ -253,6 +291,10 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
             s.controller?.abort();
             return;
           }
+          if (event.type === "session.error") {
+            state(sessionID).failed = true;
+            return;
+          }
           if (event.type !== "session.idle") return;
           const s = state(sessionID);
           // A turn that starts while this asks Kilo about the session wins: it is no longer idle (review of 91c617a, N1).
@@ -261,6 +303,11 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
           if (s.busy !== busy) return;
           s.idle = true;
           s.lastActive = now();
+          // Only after a turn that began since the mail was written in: Kilo can repeat an idle event.
+          // A turn that failed may not have reached the model, so its mail stays unread until one succeeds.
+          const failed = s.failed;
+          s.failed = false;
+          if (s.shown?.length && s.busy !== s.shownAt && !failed) await markShown(sessionID);
           let got = {};
           try {
             got = await peek(sessionID);
@@ -273,7 +320,10 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
             for (const m of fresh) s.announced.add(m.id);
             s.idle = false;
             try {
-              await prompt(sessionID, notice(fresh));
+              const whole = unread.filter((m) => !s.shown?.includes(m.id));
+              await prompt(sessionID, notice(fresh, whole));
+              noteShown(s, whole);
+              s.shownAt = busy;
               return;
             } catch {
               for (const m of fresh) s.announced.delete(m.id);

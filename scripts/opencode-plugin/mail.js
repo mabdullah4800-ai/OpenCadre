@@ -18,8 +18,12 @@ function isPureAck(body) {
 }
 export const needsAgent = (m) => m?.priority !== "low" && Boolean(m?.awaiting_reply || !isPureAck(m?.body))
 
-/** The notice the chat receives: the same words the Claude Code and Codex watchers use, so an agent reads one
- * instruction everywhere. It names no message content: the chat reads its mail through its own tools. */
+/** What an event says about a chat's turn: "ended", "failed" or null. The documented idle event, which also follows a failed
+ * turn, and those of OpenCode 2.0.10. */
+export const turnEvent = (type) => type === "session.idle" || type === "session.execution.succeeded" ? "ended" : type === "session.execution.failed" || type === "session.execution.interrupted" ? "failed" : type === "session.execution.started" ? "started" : null
+
+/** The notice the chat receives when its mail does not fit whole (index.js shows it whole when it does): the same words the
+ * Claude Code and Codex watchers use, so an agent reads one instruction everywhere. */
 export const wakeText = (count) =>
   `You have ${count} unread OpenCadre message(s). Use "get_messages" to read them. ${REPLY_RULE}`
 

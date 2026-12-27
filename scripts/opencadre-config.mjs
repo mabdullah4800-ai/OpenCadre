@@ -1657,6 +1657,8 @@ function writeNote(dir, kind, seat, session, note) {
 }
 const isRecent = (at, ms) => Date.now() - at < ms;
 
+const answersOf = (note) => (note?.offers ? { offers: note.offers, answered: note.answered ?? {}, sending: note.sending ?? {} } : {});
+
 /** `pending`: shown to this session, not proven. `settled`: that, and all mail marked read: never shown to it again.
  * `elsewhere`: shown to another chat of the seat in the last 10 minutes and not proven. That chat's first tool call settles
  * it, or the chat is gone and the mail is still owed to someone: the wake watcher waits, and nothing ever drops it. `justMarked`: marked read in the last
@@ -1673,18 +1675,24 @@ export function readMailShown(dir, seat, session) {
     settled,
     elsewhere: new Set(others.filter(([id, at]) => isRecent(at, 10 * MINUTE_MS) && !settled.has(id)).map(([id]) => id)),
     justMarked: done.filter(([, at]) => isRecent(at, 15 * MINUTE_MS)).map(([id]) => id),
+    // Answers in the closing message. `offers`: { threadId: id of the newest message shown on it }, good for one turn.
+    // `answered`: { sent: { ref: { tags, at } }, told: { ref or line: at }, since }, so none is sent or reported twice in one
+    // run of continued stops, which began at `since`. `sending`: { threadId: when } while one is on its way.
+    // `everOffered`: whether this session was ever offered it, so a line that looks like an answer may be meant as one.
+    everOffered: Boolean(own?.offers), offers: own?.offers ?? {}, answered: own?.answered ?? {}, sending: own?.sending ?? {},
   };
 }
 /** Notes ids for this session: `shown` become pending, `marked` move from pending to done. Returns false when it could not
- * be saved: the caller must then not claim the mail was shown in full. */
-export function noteMailShown(dir, seat, session, { shown = [], marked = [] }) {
+ * be saved: the caller must then not claim the mail was shown in full. `offers`, `answered` and `sending` replace what is
+ * noted under those names (readMailShown). */
+export function noteMailShown(dir, seat, session, { shown = [], marked = [], ...answers }) {
   const own = readNotes(dir, "mail-shown", seat).find((n) => n.session === session);
   const now = Date.now(), pending = { ...own?.pending }, done = { ...own?.done };
   for (const id of shown) pending[id] = now;
   for (const id of marked) { delete pending[id]; done[id] = now; }
   const last = (map) => Object.fromEntries(Object.entries(map).slice(-200));
   try {
-    writeNote(dir, "mail-shown", seat, session, { pending: last(pending), done: last(done) });
+    writeNote(dir, "mail-shown", seat, session, { pending: last(pending), done: last(done), ...answersOf(own), ...answers });
     return true;
   } catch {
     return false;
@@ -1695,8 +1703,99 @@ export function noteMailShown(dir, seat, session, { shown = [], marked = [] }) {
 export function forgetPendingMail(dir, seat, session, { all = false } = {}) {
   for (const note of readNotes(dir, "mail-shown", seat)) {
     if (!note.session || !(all || note.session === session) || Object.keys(note.pending ?? {}).length === 0) continue;
-    try { writeNote(dir, "mail-shown", seat, note.session, { pending: {}, done: note.done }); } catch { /* it stays noted for 10 minutes */ }
+    try { writeNote(dir, "mail-shown", seat, note.session, { pending: {}, done: note.done, ...answersOf(note), ...(note.offers ? { offers: {} } : {}) }); } catch { /* it stays noted for 10 minutes */ }
   }
+}
+
+// Answering mail in the closing message instead of with a `reply` call saves a step, and a step sends the whole chat to its
+// model again. But the hook then sends what a tool call would have, and a coding tool may ask its person before that
+// call. So it is offered only where the person already lets this chat reply unasked, and never against a rule of theirs.
+const REPLY_TOOLS = ["mcp__opencadre-session", "mcp__opencadre"].flatMap((server) => [server, `${server}__reply`]);
+/** Whether a Claude Code permission rule covers OpenCadre's reply tool: its server, the tool, or a pattern with *. */
+const coversReply = (rule) => {
+  if (typeof rule !== "string") return false;
+  const pattern = rule.trim().replace(/\(.*$/s, "").split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+  return REPLY_TOOLS.some((name) => new RegExp(`^(?:${pattern})$`).test(name));
+};
+/** An allow rule counts only as Claude Code counts it: it names the server first and takes nothing in parentheses. */
+const allowsReply = (rule) => coversReply(rule) && /^mcp__opencadre(-session)?(__|$)/.test(rule) && !rule.includes("(");
+/** A settings file, {} when there is none, null when it can't be read: it may then hold a rule against replying. */
+const readSettings = (file) => {
+  let text;
+  try { text = readFileSync(file, "utf8"); } catch (err) { return err?.code === "ENOENT" || err?.code === "ENOTDIR" ? {} : null; }
+  try { return JSON.parse(text.replace(/^\uFEFF/, "")) ?? {}; } catch { return null; }
+};
+/** The folders above a project, and for a git worktree its main checkout: Claude Code reads some rules from there. */
+function foldersAbove(project) {
+  const folders = [];
+  for (let dir = resolve(project), up; ; dir = up) {
+    folders.push(dir);
+    try {
+      const main = readFileSync(join(dir, ".git"), "utf8").match(/^gitdir:\s*(.+?)[\\/]\.git[\\/]worktrees[\\/]/m)?.[1];
+      if (main) folders.push(resolve(dir, main));
+    } catch { /* a folder, or no repository here */ }
+    up = dirname(dir);
+    if (up === dir) return folders;
+  }
+}
+/** What Claude Code's settings files say about the reply tool: "against", "allowed", or null for nothing. */
+function claudeReplyRule({ cwd, home, env }) {
+  const managedDir = process.platform === "win32" ? join(env.ProgramFiles || "C:\\Program Files", "ClaudeCode") : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
+  let dropIns = [];
+  try { dropIns = readdirSync(join(managedDir, "managed-settings.d")).filter((name) => name.endsWith(".json")); } catch { /* none */ }
+  const managed = ["managed-settings.json", ...dropIns.map((name) => join("managed-settings.d", name))].map((name) => readSettings(join(managedDir, name)));
+  const project = env.CLAUDE_PROJECT_DIR || cwd;
+  const inFolder = (dir) => ["settings.json", "settings.local.json"].map((name) => readSettings(join(dir, ".claude", name)));
+  const own = [readSettings(join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json")), ...(project ? inFolder(project) : [])];
+  const above = project ? foldersAbove(project).slice(1).flatMap(inFolder) : [];
+  const has = (files, kind, covers) => files.some((s) => Array.isArray(s?.permissions?.[kind]) && s.permissions[kind].some(covers));
+  const all = [...managed, ...own, ...above];
+  if (all.includes(null) || has(all, "deny", coversReply) || has(all, "ask", coversReply)) return "against";
+  const managedOnly = managed.some((s) => s.allowManagedPermissionRulesOnly === true);
+  if (has(managedOnly ? managed : [...managed, ...own], "allow", allowsReply)) return "allowed";
+  return managedOnly ? "against" : null;
+}
+/** Codex's rules per connected tool, which this file does not try to work out. `any`: there is one at all; `against`: one
+ * in an OpenCadre section that asks before a tool or blocks it. */
+function codexToolRules({ home, env }) {
+  const text = readText(join(codexHome(home, env), "config.toml"));
+  const ours = text.split(/^(?=\s*\[)/m).filter((part) => /^\s*\[\s*mcp_servers\.["']?opencadre/.test(part)).join("\n");
+  return { any: /\b(?:default_tools_approval_mode|approval_mode|disabled_tools|enabled_tools)\b/.test(text),
+    against: /approval_mode\s*=\s*["'](?:prompt|writes)["']|\b(?:disabled_tools|enabled_tools)\b/.test(ours) };
+}
+/** The offers to note for mail shown in full: { threadId: id of the newest message on it }. The hub lists oldest first. */
+export const offersFor = (messages) => Object.fromEntries(messages.map((m) => [m.thread_id, m.id]));
+// Grok cuts the closing message it sends at this many characters, and what is cut is the end, where the answers are.
+const GROK_CLOSING_CHARS = 32_768;
+/** The closing message in an end-of-turn hook's input, or null where the coding tool doesn't send it. Read in each vendor's
+ * docs or source on 2026-12-27: last_assistant_message in Claude Code, Codex, Qwen Code and Goose, lastAssistantMessage in
+ * Grok, prompt_response in Gemini CLI, response_text in Mistral Vibe. Cursor sends it to another hook (closing_message is
+ * put in by the awareness hook). */
+export function closingText(payload) {
+  const grok = payload?.lastAssistantMessage;
+  if (typeof grok === "string" && typeof payload.last_assistant_message !== "string") return grok.length < GROK_CLOSING_CHARS ? grok : null;
+  return [payload?.last_assistant_message, payload?.prompt_response, payload?.response_text, payload?.closing_message].find((t) => typeof t === "string") ?? null;
+}
+/** Whether this chat may answer in its closing message. ~/.opencadre/closing-replies holds the person's own choice, `on` or
+ * `off`. Without it: Claude Code when its permission rules allow OpenCadre's reply tool or it runs with permissions
+ * bypassed, and Codex when it runs with them bypassed and has no rules per tool. Rules it cannot see (set by an
+ * organization's server or the registry, on the command line, or for one session) don't count: docs/usage.md says so, and
+ * `off` is the answer. `payload`: an end-of-turn hook's, which must carry the closing message. */
+export function repliesUnasked({ client, payload, cwd, home = process.env.OPENCADRE_HOOK_HOME || homedir(), env = process.env } = {}) {
+  if (typeof client !== "string" || closingText(payload) === null || (payload.permission_mode ?? payload.permissionMode) === "plan") return false;
+  let choice = null;
+  try { choice = readFileSync(join(home, ".opencadre", "closing-replies"), "latin1").replace(/[^a-z]/gi, "").toLowerCase(); } catch { /* no choice made */ }
+  if (choice !== null && choice !== "on") return false;
+  const bypassed = payload.permission_mode === "bypassPermissions";
+  if (client === "claude-code") {
+    const rule = claudeReplyRule({ cwd, home, env });
+    return rule !== "against" && (rule === "allowed" || bypassed || choice === "on");
+  }
+  if (client === "codex") {
+    const rules = codexToolRules({ home, env });
+    return !rules.against && (choice === "on" || (bypassed && !rules.any));
+  }
+  return choice === "on";
 }
 
 // Whether the seat's chat is in the middle of a turn, for the Claude Code wake watcher. Mail may be written out whole only

@@ -1013,16 +1013,17 @@ const deletedRefs = (args) => (optionsOf(args).some((o) => isLong(o, "delete", 2
   : args.filter((a) => /^\+?:\S/.test(a)));
 
 // Files that decide whether this gate runs and what it holds: its settings, the hook wiring of each client, and the
-// installed scripts. Checked on the path itself, so in either slash direction and also when only part of it is typed after `cd`.
+// installed scripts. closing-replies and tool-list decide which rules a coding tool applies to OpenCadre's tools.
+// Checked on the path itself, so in either slash direction and also when only part of it is typed after `cd`.
 const INSTRUCTIONS = String.raw`AGENTS\.md|CLAUDE\.md|GEMINI\.md`;
-const GATE_FILE = new RegExp(String.raw`(^|/)(\.mcp\.json|\.opencadre(/(approval-gate\.json|(run|bin)(/.*)?))?|\.codex/(hooks\.json|config\.toml)|\.cursor/(hooks|mcp)\.json`
+const GATE_FILE = new RegExp(String.raw`(^|/)(\.mcp\.json|\.opencadre(/(approval-gate\.json|closing-replies|tool-list|(run|bin)(/.*)?))?|\.codex/(hooks\.json|config\.toml)|\.cursor/(hooks|mcp)\.json`
   + String.raw`|\.(claude|gemini|qwen)/settings(\.local)?\.json|\.gemini/config/(hooks|mcp_config)\.json|\.(codeium|codeium/windsurf|factory|agents)/hooks\.json`
   + String.raw`|\.config/(amp/settings|opencode/opencode)\.jsonc?)/?$`, "i");
 const INSTRUCTION_FILE = new RegExp(String.raw`(^|/)(${INSTRUCTIONS})$`, "i");
 
 // The folders those files live in, for a command that removes or renames the whole folder.
 const GATE_FOLDER = /(^|\/)\.(claude|codex|cursor|gemini|qwen|factory|codeium)\/?$/i;
-const GATE_FILE_NAMES = ["approval-gate.json", "settings.json", "settings.local.json", "hooks.json", "config.toml", "mcp.json", "mcp_config.json", ".mcp.json"];
+const GATE_FILE_NAMES = ["approval-gate.json", "closing-replies", "tool-list", "settings.json", "settings.local.json", "hooks.json", "config.toml", "mcp.json", "mcp_config.json", ".mcp.json"];
 
 const DELETES = new Set(["rm", "unlink", "shred", "remove-item", "ri", "del", "erase", "rd", "rmdir"]);
 const MOVES = new Set(["mv", "move", "move-item", "mi", "rename-item", "rni", "ren"]);

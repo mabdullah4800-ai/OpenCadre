@@ -12,7 +12,7 @@
 //    (globalThis), and a chat is handled only by an instance whose project is that chat's project.
 //  - The hub finds a chat's agent from this computer's credential, the chat's id AND its project headers; without the
 //    project headers it answers "no OpenCadre session for this chat yet".
-import { nextStep, sessionIdOf, wakeText } from "./mail.js"
+import { nextStep, sessionIdOf, turnEvent, wakeText } from "./mail.js"
 
 const LONG_POLL_SECONDS = 50
 // Tests shorten the waits with OPENCADRE_OPENCODE_BACKOFF_MS ("a,b,c"); nothing else sets it.
@@ -33,6 +33,12 @@ export default {
       cfg = await import("../opencadre-config.mjs")
     } catch {
       return // OpenCadre helpers are not installed beside this plugin: nothing to do.
+    }
+    let whole = null // shows a message in full, so the chat needs no step to fetch it
+    try {
+      whole = await import("../pure-ack.mjs")
+    } catch {
+      // Not installed beside this plugin: the chat is told how many messages wait, and reads them itself.
     }
     const device = cfg.explainDeviceCredential?.({ client: "opencode" })?.credential
     if (!device?.hub || !device?.credential) return
@@ -61,6 +67,13 @@ export default {
     // no watcher starts there (scripts/opencadre-config.mjs folderAccess).
     if (cfg.folderAccess?.({ cwd: directory, hub: device.hub, credential: device.credential }) === "unlisted") return
     const shared = (globalThis.__opencadreOpencode ??= { watching: new Set() })
+    // chat -> [{ id, after }] of mail THIS instance wrote whole into it, not yet marked read: another project's instance hears the same
+    // events, and the hub would refuse it.
+    const shown = new Map()
+    const failed = new Set()
+    // chat -> how many turns began there. Mail admitted during a turn is read in the next one, so only a turn that began
+    // after `after` proves it. An OpenCode that never says a turn began counts every end.
+    const turns = new Map()
     const controller = new AbortController()
     const { signal } = controller
 
@@ -75,6 +88,23 @@ export default {
       // hub skips the heartbeat on auth AND during the hold for this header, so an abandoned chat lapses as it should.
       "x-opencadre-probe": "no-heartbeat",
     })
+
+    /** Mail written whole into a chat is marked read once a turn that could have read it has ended. A failure is tried again
+     * at the next turn end. */
+    const markShown = async (sessionID) => {
+      const all = shown.get(sessionID) ?? []
+      const read = all.filter(({ after }) => turns.size === 0 || (turns.get(sessionID) ?? 0) > after)
+      if (read.length === 0) return
+      const messageIds = read.map(({ id }) => id)
+      shown.set(sessionID, all.filter((m) => !read.includes(m)))
+      try {
+        const res = await fetch(`${device.hub}/v1/messages/consume`, { method: "POST", headers: { ...headersFor(sessionID), "content-type": "application/json" }, body: JSON.stringify({ messageIds }), signal: AbortSignal.timeout(5000) })
+        if (res.ok) return
+      } catch {
+        // below
+      }
+      shown.set(sessionID, [...read, ...(shown.get(sessionID) ?? [])])
+    }
 
     const watch = async (sessionID) => {
       let afterId
@@ -104,7 +134,19 @@ export default {
         if (step.afterId) afterId = step.afterId
         if (step.action === "wake") {
           try {
-            await ctx.session.synthetic({ sessionID, text: wakeText(step.count) })
+            // Everything unread, low mail and all: a chat told not to fetch its mail must be told all of it.
+            let unread = null
+            try {
+              const res = await fetch(`${device.hub}/v1/messages?peek=true`, { headers: headersFor(sessionID), signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) })
+              if (res.ok) unread = (await res.json()).messages?.filter((m) => !shown.get(sessionID)?.some(({ id }) => id === m.id))
+            } catch {
+              // Then the notice gives the count.
+            }
+            const full = unread?.length ? whole?.mailInFull?.(unread) ?? null : null
+            const text = full ? `You have ${unread.length} unread OpenCadre message(s). ${whole.fullMailNote()}\n${full}` : wakeText(step.count)
+            const after = turns.get(sessionID) ?? 0
+            await ctx.session.synthetic({ sessionID, text })
+            if (full) shown.set(sessionID, [...(shown.get(sessionID) ?? []), ...unread.map(({ id }) => ({ id, after }))])
           } catch {
             // A refused admission is not a crash: the mail stays unread and the chat sees it on its next turn.
           }
@@ -116,6 +158,13 @@ export default {
       try {
         for await (const event of ctx.event.subscribe({ signal })) {
           const sessionID = sessionIdOf(event)
+          const turn = sessionID ? turnEvent(event?.type) : null
+          // A turn that failed may not have reached the model, so its mail stays unread until one succeeds.
+          if (turn === "started") {
+            failed.delete(sessionID)
+            turns.set(sessionID, (turns.get(sessionID) ?? 0) + 1)
+          } else if (turn === "failed") failed.add(sessionID)
+          else if (turn === "ended" && !(failed.delete(sessionID) && event.type === "session.idle")) void markShown(sessionID)
           if (!sessionID || shared.watching.has(sessionID)) continue
           let info
           try {
