@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { chatSeat, HOST_SESSION_HEADER, isIdle, isBillingReadOnly, isProjectNotEnabled, isStopping, mailSeat, NO_SESSION_ERROR, noteMailShown, noteTurn, projectIdentity, readDeviceCredential, readMailShown, RESOLVE_ONLY_HEADER, resolveHub, resolveNamedAgent, scopedSessionId, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
+import { chatSeat, HOST_SESSION_HEADER, isIdle, isBillingReadOnly, isProjectNotEnabled, isStopping, mailSeat, NO_SESSION_ERROR, noteMailShown, noteTurn, repliesUnasked, projectIdentity, readDeviceCredential, readMailShown, RESOLVE_ONLY_HEADER, resolveHub, resolveNamedAgent, scopedSessionId, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
 import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "./pure-ack.mjs";
 import { foreignHost, silenceFor } from "./opencadre-hook-dialect.mjs";
 
@@ -735,6 +735,7 @@ function deliverWake(waking, urgent, unread) {
   }
   let failed = null;
   let full = null;
+  let closing = false; // whether this chat may answer in its closing message
   const outcome = asSeat(() => {
     if (CODEX_QUEUE) {
       gate("deliver-codex");
@@ -756,7 +757,8 @@ function deliverWake(waking, urgent, unread) {
     const idle = canShow && isIdle(shownDir, turnSeat(), shownSession);
     if (idle && unread) {
       full = mailInFull(unread);
-      if (full && !noteMailShown(shownDir, shownSeat(), shownSession, { shown: unread.map((m) => m.id) })) full = null;
+      closing = full !== null && repliesUnasked({ client: client ?? "claude-code", payload, cwd: CWD });
+      if (full && !noteMailShown(shownDir, shownSeat(), shownSession, { shown: unread.map((m) => m.id), offered: closing ? unread.map((m) => m.thread_id) : [] })) full = null;
     }
     if (idle) noteTurn(shownDir, turnSeat(), shownSession, "running"); // this wake starts one
     recordWake(waking.length, urgent);
@@ -774,7 +776,7 @@ function deliverWake(waking, urgent, unread) {
   }
   if (!CODEX_QUEUE) {
     const next = REWAKE ? `Read them with get_messages. ${REPLY_RULE}` : `Read them with get_messages, then relaunch this watcher. ${REPLY_RULE}`;
-    if (full) say(`OPENCADRE WAKE: ${unread.length} new message(s). ${fullMailNote()}\n${full}`);
+    if (full) say(`OPENCADRE WAKE: ${unread.length} new message(s). ${fullMailNote("", closing)}\n${full}`);
     else {
       say(`OPENCADRE WAKE: ${waking.length} new message(s). ${next}`);
       for (const m of waking) say(`- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);

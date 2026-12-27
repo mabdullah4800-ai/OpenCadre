@@ -1673,18 +1673,21 @@ export function readMailShown(dir, seat, session) {
     settled,
     elsewhere: new Set(others.filter(([id, at]) => isRecent(at, 10 * MINUTE_MS) && !settled.has(id)).map(([id]) => id)),
     justMarked: done.filter(([, at]) => isRecent(at, 15 * MINUTE_MS)).map(([id]) => id),
+    // Threads this session may answer in its closing message, and those it has answered that way: { threadId: "open" | "closed" }.
+    threads: own?.threads ?? {},
   };
 }
 /** Notes ids for this session: `shown` become pending, `marked` move from pending to done. Returns false when it could not
  * be saved: the caller must then not claim the mail was shown in full. */
-export function noteMailShown(dir, seat, session, { shown = [], marked = [] }) {
+export function noteMailShown(dir, seat, session, { shown = [], marked = [], offered = [], closed = [] }) {
   const own = readNotes(dir, "mail-shown", seat).find((n) => n.session === session);
-  const now = Date.now(), pending = { ...own?.pending }, done = { ...own?.done };
+  const now = Date.now(), pending = { ...own?.pending }, done = { ...own?.done }, threads = { ...own?.threads };
   for (const id of shown) pending[id] = now;
   for (const id of marked) { delete pending[id]; done[id] = now; }
+  for (const [ids, state] of [[offered, "open"], [closed, "closed"]]) for (const id of ids) { delete threads[id]; threads[id] = state; }
   const last = (map) => Object.fromEntries(Object.entries(map).slice(-200));
   try {
-    writeNote(dir, "mail-shown", seat, session, { pending: last(pending), done: last(done) });
+    writeNote(dir, "mail-shown", seat, session, { pending: last(pending), done: last(done), threads: last(threads) });
     return true;
   } catch {
     return false;
@@ -1697,6 +1700,52 @@ export function forgetPendingMail(dir, seat, session, { all = false } = {}) {
     if (!note.session || !(all || note.session === session) || Object.keys(note.pending ?? {}).length === 0) continue;
     try { writeNote(dir, "mail-shown", seat, note.session, { pending: {}, done: note.done }); } catch { /* it stays noted for 10 minutes */ }
   }
+}
+
+// Answering mail in the closing message instead of with a `reply` call saves a step, and a step sends the whole chat to its
+// model again. But the hook then sends what a tool call would have, and a coding tool may ask its person before that
+// call. So it is offered only where the person already lets this chat reply unasked, and never against a rule of theirs.
+const REPLY_TOOLS = ["mcp__opencadre-session", "mcp__opencadre"].flatMap((server) => [server, `${server}__reply`]);
+/** Whether a Claude Code permission rule covers OpenCadre's reply tool: its server, the tool, or a pattern with *. */
+const coversReply = (rule) => {
+  if (typeof rule !== "string") return false;
+  const pattern = rule.trim().replace(/\(.*$/s, "").split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+  return REPLY_TOOLS.some((name) => new RegExp(`^(?:${pattern})$`).test(name));
+};
+const readRules = (file) => {
+  let text;
+  try { text = readFileSync(file, "utf8"); } catch (err) { return err?.code === "ENOENT" || err?.code === "ENOTDIR" ? {} : null; }
+  try { return JSON.parse(text)?.permissions ?? {}; } catch { return null; }
+};
+/** The closing message in an end-of-turn hook's input, or null where the coding tool doesn't send it. Claude Code, Codex and
+ * the tools that copy them call it last_assistant_message; Gemini CLI, prompt_response (geminicli.com/docs/hooks/reference). */
+export const closingText = (payload) => [payload?.last_assistant_message, payload?.prompt_response].find((t) => typeof t === "string") ?? null;
+/** Whether Codex's config.toml sets its own approval or block list for a connected tool: then its person has rules, which
+ * this file does not try to work out. */
+const codexToolRules = (home, env) => /\b(?:default_tools_approval_mode|approval_mode|disabled_tools|enabled_tools)\b/.test(readText(join(codexHome(home, env), "config.toml")));
+/** Whether this chat may answer in its closing message. ~/.opencadre/closing-replies holds the person's own choice, `on` or
+ * `off`. Without it: Claude Code when its permission rules allow OpenCadre's reply tool or it runs with permissions
+ * bypassed, and Codex when it runs with them bypassed and has no rules per tool. Rules it cannot see (set by an organization's server or the
+ * registry, on the command line, or for one session) don't count: docs/usage.md says so, and `off` is the answer. `payload`: a Stop hook's, which must carry the closing message. */
+export function repliesUnasked({ client, payload, cwd, home = process.env.OPENCADRE_HOOK_HOME || homedir(), env = process.env } = {}) {
+  if (closingText(payload) === null || payload.permission_mode === "plan") return false;
+  let choice = null;
+  try { choice = readFileSync(join(home, ".opencadre", "closing-replies"), "latin1").replace(/[^a-z]/gi, "").toLowerCase(); } catch { /* no choice made */ }
+  if (choice !== null && choice !== "on") return false;
+  const bypassed = payload.permission_mode === "bypassPermissions";
+  if (client !== "claude-code") return choice === "on" || (client === "codex" && bypassed && !codexToolRules(home, env));
+  const managed = process.platform === "win32" ? join(env.ProgramFiles || "C:\\Program Files", "ClaudeCode") : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
+  const project = env.CLAUDE_PROJECT_DIR || cwd;
+  let dropIns = [];
+  try { dropIns = readdirSync(join(managed, "managed-settings.d")).filter((name) => name.endsWith(".json")); } catch { /* none */ }
+  const files = [join(managed, "managed-settings.json"), ...dropIns.map((name) => join(managed, "managed-settings.d", name)), join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json"),
+    ...(project ? [join(project, ".claude", "settings.json"), join(project, ".claude", "settings.local.json")] : [])];
+  const rules = files.map(readRules);
+  if (rules.includes(null)) return false; // a settings file that can't be read may hold a rule against it
+  const has = (kind, covers) => rules.some((r) => Array.isArray(r?.[kind]) && r[kind].some(covers));
+  if (has("deny", coversReply) || has("ask", coversReply)) return false;
+  // Claude Code ignores an allow pattern that does not name the server first.
+  return choice === "on" || bypassed || has("allow", (rule) => /^mcp__opencadre(-session)?(__|$)/.test(rule) && coversReply(rule));
 }
 
 // Whether the seat's chat is in the middle of a turn, for the Claude Code wake watcher. Mail may be written out whole only

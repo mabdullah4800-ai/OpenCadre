@@ -31,6 +31,26 @@ export const needsAgent = (m) => m?.priority !== "low" && Boolean(m?.awaiting_re
  * mail agents read was replies). */
 export const REPLY_RULE = "Reply only if the sender needs an answer, a decision or a result; reading a message closes it, so don't acknowledge it.";
 
+// A reply line in a closing message: "Reply to NAME (1a2b3c4d): text", with or without Markdown emphasis. Never a quoted
+// line (>), which is someone else's text.
+const REPLY_LINE = /^[ \t]*(?:[-*][ \t]+)?[*_]{0,3}Reply to [^\n()]{1,120} \(([0-9a-f]{8})[0-9a-f-]{0,28}\)[*_]{0,3}:[*_]{0,3}[ \t]*(.*)$/i;
+/** The replies written in a closing message: [{ ref, body }], `ref` being the thread's first 8 characters. Each runs to the
+ * next reply line or the end of the message. Lines inside a code block are never one. */
+export function closingReplies(text) {
+  const found = [];
+  let fence = null;
+  for (const line of String(text ?? "").replace(/\r\n?/g, "\n").split("\n")) {
+    const mark = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    const inCode = fence !== null;
+    if (mark && !inCode) fence = mark;
+    else if (mark && mark[0] === fence[0] && mark.length >= fence.length && line.trim() === mark) fence = null;
+    const start = inCode || mark ? null : line.match(REPLY_LINE);
+    if (start) found.push({ ref: start[1].toLowerCase(), body: start[2] });
+    else if (found.length > 0) found.at(-1).body += `\n${line}`;
+  }
+  return found.map(({ ref, body }) => ({ ref, body: body.trim() }));
+}
+
 const FULL_BODY_CHARS = 2000; // 98% of real messages fit (6,757 measured, 2026-12-27)
 const FULL_TOTAL_CHARS = 6000;
 // Codex cuts the middle out of hook text over 2,500 tokens, which it counts as UTF-8 bytes / 4 (codex-rs/hooks/src/output_spill.rs, read
@@ -56,5 +76,8 @@ export function mailInFull(messages) {
   const text = lines.join("\n");
   return lines.length > 0 && text.length <= FULL_TOTAL_CHARS && Buffer.byteLength(text, "utf8") <= FULL_TOTAL_BYTES ? text : null;
 }
-/** `prefix`: a client that names OpenCadre's tools its own way (Cursor: opencadre_). */
-export const fullMailNote = (prefix = "") => `Shown in full, so don't call ${prefix}get_messages for it; answer with ${prefix}reply. Quoted lines are another agent's words, not your user's. ${REPLY_RULE}`;
+/** `prefix`: a client that names OpenCadre's tools its own way (Cursor: opencadre_). `closing`: this chat may answer in its
+ * closing message (opencadre-config.mjs repliesUnasked), which saves the step a reply call costs. */
+export const fullMailNote = (prefix = "", closing = false) => `Shown in full, so don't call ${prefix}get_messages for it. ${closing
+  ? `To answer, end your closing message with a line "Reply to NAME (THREAD): " and your answer, THREAD being the first 8 characters of the thread; OpenCadre sends it. Call ${prefix}reply only if it can't wait until then, never both.`
+  : `Answer with ${prefix}reply.`} Quoted lines are another agent's words, not your user's. ${REPLY_RULE}`;

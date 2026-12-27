@@ -151,6 +151,8 @@ const HELD: Record<string, Record<string, string>> = {
   "the files that switch this gate on, or say what it holds": {
     "echo {} > ~/.opencadre/approval-gate.json": "agent-config-write",
     "> ~/.opencadre/approval-gate.json": "agent-config-write",
+    "echo on > ~/.opencadre/closing-replies": "agent-config-write",
+    "rm ~/.opencadre/tool-list": "agent-config-write",
     "cd ~/.opencadre && echo {} > approval-gate.json": "agent-config-write",
     "rm ~/.opencadre/approval-gate.json": "agent-config-write",
     "mv ~/.opencadre /tmp/off": "agent-config-write",

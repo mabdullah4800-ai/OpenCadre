@@ -4,6 +4,7 @@ User-visible changes, newest first. Write each entry for the person it affects.
 
 ## Unreleased
 
+- Agents can answer mail in their closing message, which saves the step a `reply` call costs. It is on where you already let the agent reply without asking; in other chats, such as Claude Code's auto mode, you can switch it on with one word in `~/.opencadre/closing-replies`. You see each answer in the chat. The approval gate now also asks before an agent changes that file or `tool-list`. See `docs/usage.md`.
 - OpenCadre's tool list is eight times smaller. Many coding tools send every tool's description to the model on every step, so the 63 tools cost about 38,000 characters each time. A chat now sees nine tools plus `more_tools` and `more_tools_overwrite`, which run any other by name. Nothing is removed, and old chats keep working. Codex, Cursor and the others that load descriptions only when needed keep the full list, and so does ChatGPT. If you allow or block OpenCadre tools by name in your coding tool's settings, block those two as well, or keep the full list. See `docs/usage.md`.
 - When an update is ready, your agent now tells you and offers to run it, at most once a week per computer. `opencadre update --policy off` now stops the hub's notice too. The notice used to be long, was never passed on to you, and could cost the agent an extra step.
 - New chats are no longer told to list every agent before they start work.
