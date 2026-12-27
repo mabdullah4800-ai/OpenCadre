@@ -94,6 +94,9 @@ const runner = (name: string, title: string, description: string, tools: Tool[],
 
 const text = (value: string, isError = false): CallToolResult => ({ content: [{ type: "text", text: value }], ...(isError && { isError }) });
 
+/** Gemini CLI adds this to every tool it offers and sends it on with the call: its own, never an argument of ours. */
+const CLIENT_FIELDS = ["wait_for_previous"];
+
 const Input = z.object({ tool: z.string(), args: z.union([z.record(z.string(), z.unknown()), z.string()]).nullish(), help: z.boolean().nullish() }).loose();
 
 /** Shows this server's callers the short list. Call it after every tool is registered. */
@@ -142,6 +145,7 @@ export function installShortToolList(server: McpServer, client: unknown): void {
       if (!args || typeof args !== "object" || Array.isArray(args)) return text(`Error: args must be an object.\n${describeTool(tool)}`, true);
     }
     // Arguments put beside `args` instead of inside it count too.
+    for (const field of CLIENT_FIELDS) delete beside[field];
     const merged = { ...beside, ...(args as Record<string, unknown>) };
     // The caller may not have seen this tool's options, so a wrong one is an error here, never dropped: a broadcast that
     // lost its misspelled recipients would go to the whole project.

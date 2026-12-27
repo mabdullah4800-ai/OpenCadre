@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   childEnv, CLI, computerCredential, enableProject, gitProject, liveSessions, mintDevice, operatorWorkspace, ProxyProcess, runNode, startHub, tempDir,
@@ -135,13 +135,22 @@ describe("opencadre-mcp.mjs: one agent per Claude Code session", () => {
     expect(inbox).toContain(nameA);
   }, 30_000);
 
-  it("asks for every tool by name when its environment says OPENCADRE_TOOL_LIST=full", async () => {
+  it("asks for every tool by name when ~/.opencadre/tool-list says full", async () => {
     const names = async (p: ProxyProcess) => (await p.request("tools/list")).result.tools.map((t: { name: string }) => t.name);
     expect(await names(proxyA)).toContain("more_tools");
-    const whole = startProxy({ CLAUDE_CODE_SESSION_ID: "tool-A-full-list", CLAUDE_CODE_HOST_SESSION_ID: "host-H1", OPENCADRE_TOOL_LIST: "full" }, project);
-    await whole.initialize();
-    expect(await names(whole)).toContain("claim_task");
-    expect(await names(whole)).not.toContain("more_tools");
+    const file = path.join(home, ".opencadre", "tool-list");
+    try {
+      // Plain, and as Windows PowerShell's `>` writes it.
+      for (const [i, bytes] of [Buffer.from("full\n"), Buffer.from("\ufefffull\r\n", "utf16le")].entries()) {
+        writeFileSync(file, bytes);
+        const whole = startProxy({ CLAUDE_CODE_SESSION_ID: `tool-A-full-list-${i}`, CLAUDE_CODE_HOST_SESSION_ID: "host-H1" }, project);
+        await whole.initialize();
+        expect(await names(whole)).toContain("claim_task");
+        expect(await names(whole)).not.toContain("more_tools");
+      }
+    } finally {
+      rmSync(file, { force: true });
+    }
   }, 30_000);
 
   it("runs requests concurrently: a held wait_for_message never blocks a later call", async () => {

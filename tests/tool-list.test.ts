@@ -147,6 +147,8 @@ describe("more_tools", () => {
     expect(sent).toContain("1 agent(s)");
     expect(said(await (await connect(cy.apiKey)).callTool({ name: "get_messages", arguments: {} }))).not.toContain("for Bob");
     expect(said(await (await connect(bob.apiKey)).callTool({ name: "get_messages", arguments: {} }))).toContain("for Bob");
+    // Gemini CLI adds this field to every call; it is not the model's mistake.
+    expect(said(await client.callTool({ name: "more_tools", arguments: { tool: "create_task", args: { title: "From Gemini" }, wait_for_previous: true } }))).toContain("From Gemini");
     const twice = { name: "more_tools", arguments: { tool: "create_task", args: { title: "One task" }, requestId: "retry-key-9" } };
     expect(said(await client.callTool(twice))).toBe(said(await client.callTool(twice)));
   });
