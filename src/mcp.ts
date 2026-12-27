@@ -49,7 +49,7 @@ const PRIORITY_SCHEMA = z.enum(["high", "medium", "low"]).optional();
 // force an agent to narrate its own work -- this is the strongest lever
 // available: put the expectation directly where the model reads tool docs.
 const COORDINATION_NOTE =
-  " Convention: call this proactively on every meaningful step start/finish, not only when asked -- silence is indistinguishable from stalled/crashed in a multi-agent session. Use priority=\"low\" for routine updates so they never interrupt anyone.";
+  " Convention: call this proactively when your task or files change, in the same step as other tool calls, not only when asked -- silence is indistinguishable from stalled/crashed in a multi-agent session. Use priority=\"low\" for routine updates so they never interrupt anyone.";
 
 const IDEMPOTENT_TOOLS = new Set([
   "send_message", "broadcast_message", "reply", "share_file", "record_decision",
@@ -587,11 +587,11 @@ function buildMcpServer(authed: AuthedAgent): McpServer {
   server.registerTool(
     "reply",
     {
-      description: "Reply on any message thread addressed to you (a question or a plain message). The reply goes to that message's sender on the same thread and clears the awaiting-reply flag if it was a question.",
-      inputSchema: { threadId: z.string(), body: z.string() },
+      description: "Reply on any message thread addressed to you (a question or a plain message). The reply goes to that message's sender on the same thread and clears the awaiting-reply flag if it was a question. Reply only when they need an answer, a decision or a result: each reply starts a turn in their chat. Pass priority=\"low\" for a closing note that needs no turn (ignored when it answers an open question).",
+      inputSchema: { threadId: z.string(), body: z.string(), priority: PRIORITY_SCHEMA },
     },
-    async ({ threadId, body }) => {
-      const result = reply(authed.orgId, self, threadId, body);
+    async ({ threadId, body, priority }) => {
+      const result = reply(authed.orgId, self, threadId, body, { priority });
       if (!result.ok) return textResult(`Error: ${result.error}`);
       return textResult("Reply sent.");
     },
@@ -679,7 +679,7 @@ function buildMcpServer(authed: AuthedAgent): McpServer {
     "get_awareness",
     {
       description:
-        "Catch up at a safe checkpoint (before starting a subtask, before editing shared files, before committing): a short, prioritized summary of what changed that matters to you since your last check. P1 needs attention now; ack handled items with ack_event.",
+        "Catch up at a safe checkpoint (before starting a subtask, before editing shared files, before committing): a short, prioritized summary of what changed that matters to you since your last check. P1 needs attention now. Ack handled items with ack_event, except messages: reading one closes it.",
       inputSchema: { since: z.number().optional() },
     },
     async ({ since }) => {
@@ -695,7 +695,7 @@ ${digest.text || "Nothing new that affects you."}${digest.board?.text ? `\n\n${d
     "pull_events",
     {
       description:
-        "Get events addressed to you that you haven't acknowledged yet (questions, approvals, conflicts, expired claims...). After reading one, call ack_event with its #seq.",
+        "Get events addressed to you that you haven't acknowledged yet (questions, approvals, conflicts, expired claims...). After handling one, call ack_event with its #seq (not needed for a message: reading or answering it is enough).",
       inputSchema: { limit: z.number().optional() },
     },
     async ({ limit }) => {

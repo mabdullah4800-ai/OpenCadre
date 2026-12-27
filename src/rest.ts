@@ -13,7 +13,7 @@ import type { AgentRole } from "./auth.js";
 import {
   AgentNameError, askClarification, broadcastMessage, consumeMessages, createOrganization, DUPLICATE_SEND, getAgentCapabilities, getAgentRoundBudget, getFile,
   getMessages, heartbeat, listActiveAgents, MESSAGE_BODY_TOO_LONG, PHASES, registerAgent, removeAgent, reply, resolvePeekDefault, rotateAgentKey,
-  sendMessage, SESSION_ENDED_ERROR, searchMessages, setAgentCapabilities, setAgentRoundBudget, setAgentStatus, setAgentWebhook, getOrgAgentWebhook, sendTestWake, setOrgAgentWebhook, shareFile, waitForMessage, getThreadStatus,
+  sendMessage, SESSION_ENDED_ERROR, searchMessages, setAgentCapabilities, setAgentRoundBudget, setAgentStatus, setAgentWebhook, getOrgAgentWebhook, sendTestWake, setOrgAgentWebhook, shareFile, waitForMessage, withAnswerFlag, getThreadStatus,
 } from "./service.js";
 import {
   checkDeviceSession, ADOPT_LIVE_HEADER, CHAT_PROVEN_HEADER, CLIENT_HEADER, createDevice, describeComputer, deviceAuthError, DeviceError, deviceRefusalResponse, enableCurrentProject, listDeviceProjects, HOST_SESSION_HEADER,
@@ -1667,7 +1667,7 @@ app.get("/v1/messages", requireAgentAuth, (req: AuthedRequest, res) => {
   const peek = parsePeekQuery(req.query.peek, req.keyClass!);
   const afterId = typeof req.query.afterId === "string" ? req.query.afterId : undefined;
   const limit = messageLimitFrom(req.query.limit);
-  res.json({ messages: getMessages(req.orgId!, req.agentId!, since, { peek, afterId, limit }) });
+  res.json({ messages: withAnswerFlag(req.orgId!, getMessages(req.orgId!, req.agentId!, since, { peek, afterId, limit })) });
 });
 
 // Real long-poll counterpart to GET /v1/messages -- blocks up to
@@ -1683,7 +1683,7 @@ app.get("/v1/messages/wait", requireAgentAuth, async (req: AuthedRequest, res) =
   // The same opt-out the auth layer honours (x-opencadre-probe: no-heartbeat) reaches the hold, which beats on its own.
   const beat = req.get("x-opencadre-probe") !== "no-heartbeat";
   const messages = await waitForMessage(req.orgId!, req.agentId!, timeoutSeconds, { peek, afterId, limit, beat });
-  res.json({ messages });
+  res.json({ messages: withAnswerFlag(req.orgId!, messages) });
 });
 
 // Literal path, so it must be registered before /v1/messages/:threadId/* below, or Express
@@ -1706,10 +1706,11 @@ app.post("/v1/messages/consume", requireAgentAuth, (req: AuthedRequest, res) => 
 });
 
 app.post("/v1/messages/:threadId/reply", requireAgentAuth, idempotent("POST /v1/messages/:threadId/reply"), (req: AuthedRequest, res) => {
-  const { body } = req.body ?? {};
+  const { body, priority } = req.body ?? {};
   if (!body) return res.status(400).json({ error: "body is required" });
+  if (priority !== undefined && !["high", "medium", "low"].includes(priority)) return res.status(400).json({ error: "priority must be high, medium or low" });
   const threadId = String(req.params.threadId);
-  const result = reply(req.orgId!, { id: req.agentId!, name: req.agentName! }, threadId, body);
+  const result = reply(req.orgId!, { id: req.agentId!, name: req.agentName! }, threadId, body, { priority });
   if (!result.ok) return res.status(messageErrorStatus(result)).json(result);
   res.json(result);
 });
@@ -1833,7 +1834,9 @@ app.get("/v1/events/wait", requireAgentAuth, async (req: AuthedRequest, res) => 
 app.get("/v1/awareness", requireAgentAuth, (req: AuthedRequest, res) => {
   const since = req.query.since === undefined ? undefined : cursorFrom(req.query.since);
   // ?board=1 adds the caller's own work board (src/task-board.ts); it is built only when asked for.
-  res.json(getAwareness(req.orgId!, req.agentId!, { since, board: req.query.board === "1" || req.query.board === "true" }));
+  // ?shown=<message ids>: mail this chat's hook already showed it in full (examples/hooks/opencadre-awareness.mjs).
+  const shown = typeof req.query.shown === "string" ? req.query.shown.split(",").slice(0, 100) : undefined;
+  res.json(getAwareness(req.orgId!, req.agentId!, { since, shown, board: req.query.board === "1" || req.query.board === "true" }));
 });
 
 app.get("/v1/deliveries", requireAgentAuth, (req: AuthedRequest, res) => {

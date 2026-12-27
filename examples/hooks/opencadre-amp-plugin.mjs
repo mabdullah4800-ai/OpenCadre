@@ -36,7 +36,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { explainDeviceCredential, isBillingReadOnly, isProjectNotEnabled, mintStamp, RESOLVE_ONLY_HEADER, resolveHub, STAMP_FIELD } from "../../scripts/opencadre-config.mjs";
-import { isPureAck } from "../../scripts/pure-ack.mjs";
+import { needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
 
 // The injectable default: a direct call whose options always end in windowsHide: true, so the child opens no console
 // window on Windows whatever the caller passes. A raw child_process function is never handed around (see
@@ -66,7 +66,7 @@ const MAX_FAILURES = 20;
 const CONTINUE_GRACE_MS = 3000;
 
 const NOTICE_HEAD = /^You have \d+ unread OpenCadre message\(s\)\./;
-const real = (messages) => (Array.isArray(messages) ? messages : []).filter((m) => m?.priority !== "low" && (m.awaiting_reply || !isPureAck(m.body)));
+const real = (messages) => (Array.isArray(messages) ? messages : []).filter(needsAgent);
 
 /** The notice a thread reads, in the words the Claude Code and Codex watchers use. Its first line is also how this
  * plugin recognises a turn it started itself (NOTICE_HEAD). */
@@ -74,7 +74,7 @@ export function notice(messages) {
   const preview = (s) => (String(s).length > PREVIEW_CHARS ? `${String(s).slice(0, PREVIEW_CHARS)}…` : String(s)).replace(/\s+/g, " ");
   const lines = messages.slice(0, MAX_PREVIEWS).map((m) => `- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
   if (messages.length > MAX_PREVIEWS) lines.push(`…and ${messages.length - MAX_PREVIEWS} more`);
-  return `You have ${messages.length} unread OpenCadre message(s). Read them with get_messages, answer each on its thread, then carry on.\n${lines.join("\n")}`;
+  return `You have ${messages.length} unread OpenCadre message(s). Read them with get_messages, then carry on. ${REPLY_RULE}\n${lines.join("\n")}`;
 }
 
 /** Runs the shared gate for one shell command, as Amp's thread: { decision: "deny", reason } or { decision: "pass" },

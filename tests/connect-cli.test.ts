@@ -912,7 +912,7 @@ describe("opencadre connect --code ocd_ (connect a machine: every session gets i
     const bin = path.join(home, ".opencadre", "bin");
     expect(cursorHooks.hooks.preToolUse).toEqual([{ command: `node "${path.join(bin, "opencadre-session-stamp.mjs")}" --client cursor`, timeout: 10, matcher: "^MCP:opencadre_" }]);
     expect(cursorHooks.hooks.beforeShellExecution).toEqual([{ command: `node "${path.join(bin, "opencadre-approval-gate.mjs")}" --client cursor`, timeout: 600, failClosed: true }]);
-    expect(cursorHooks.hooks.stop).toEqual([{ command: `node "${path.join(bin, "opencadre-awareness.mjs")}" --client cursor`, timeout: 10, loop_limit: 1 }]);
+    expect(cursorHooks.hooks.stop).toEqual([{ command: `node "${path.join(bin, "opencadre-awareness.mjs")}" --client cursor`, timeout: 10, loop_limit: 2 }]);
     expect(readJson(path.join(home, ".claude.json")).theme).toBe("dark");
     const { devices } = await (await fetch(`${hub}/v1/org/devices`, { headers: { authorization: `Bearer ${operatorKey}` } })).json() as { devices: Array<{ deviceId: string; tools: string[]; client: string }> };
     expect(devices.find((d) => d.deviceId === deviceId)).toMatchObject({ client: "auto", tools: ["claude-code", "codex", "cursor"] });

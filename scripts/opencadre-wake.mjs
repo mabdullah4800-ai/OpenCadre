@@ -37,8 +37,8 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { HOST_SESSION_HEADER, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, projectIdentity, readDeviceCredential, resolveHub, resolveNamedAgent, RESOLVE_ONLY_HEADER, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
-import { isPureAck } from "./pure-ack.mjs";
+import { chatSeat, HOST_SESSION_HEADER, isIdle, isBillingReadOnly, isProjectNotEnabled, isStopping, mailSeat, NO_SESSION_ERROR, noteMailShown, noteTurn, projectIdentity, readDeviceCredential, readMailShown, RESOLVE_ONLY_HEADER, resolveHub, resolveNamedAgent, scopedSessionId, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
+import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "./pure-ack.mjs";
 import { foreignHost, silenceFor } from "./opencadre-hook-dialect.mjs";
 
 const args = process.argv.slice(2);
@@ -127,7 +127,9 @@ const PREVIEW_CHARS = 120;
 // wakes into one wake carrying all N messages: while the cooldown runs, real mail is held in memory and
 // the cursor is NOT advanced, so the wake that ends the hold carries everything held. A watcher that
 // dies mid-hold loses nothing, because the mail is still unread behind the unmoved cursor.
-const COOLDOWN_MS = Math.max(0, Number(process.env.OPENCADRE_WAKE_COOLDOWN_SECONDS || 120)) * 1000;
+// 300 s: in 2,113 real wakes, about a third fewer than at 120 s. High priority, questions, and answers to a question
+// this agent asked never wait.
+const COOLDOWN_MS = Math.max(0, Number(process.env.OPENCADRE_WAKE_COOLDOWN_SECONDS || 300)) * 1000;
 // Claude Code shows an asyncRewake hook's stderr to the agent when it exits 2.
 // Silent once the owner check found the chat gone: nobody reads this stderr any more.
 const say = (...line) => {
@@ -153,6 +155,14 @@ const stateFile = join(stateDir, `wake-${keyHash}.json`);
 // The synchronous awareness Stop hook writes the exact ids it delivered. Its state directory defaults
 // to the OS temp dir, and both hooks use the same key+thread hash without putting a credential on disk.
 const deliveredFile = join(process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir(), `opencadre-stop-delivered-${keyHash}.json`);
+// Mail is written out whole only for a chat whose Stop hook can later prove it was seen (scripts/opencadre-config.mjs,
+// readMailShown): a rewake with a session id. Same folder as that hook's state.
+const shownDir = process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir();
+const shownSession = REWAKE && typeof payload.session_id === "string" ? scopedSessionId(client ?? "claude-code", payload.session_id) : "";
+const canShow = Boolean(shownSession);
+// Functions, because the identity is read again while this waits.
+const turnSeat = () => chatSeat(KEY, SESSION_HEADERS);
+const shownSeat = () => mailSeat(KEY, SESSION_HEADERS);
 const lockFile = join(stateDir, `wake-${keyHash}.lock`);
 // One JSON line per wake, per seat. The cursor file cannot carry this: it holds only the LAST wake
 // (`lastWakeAt` is overwritten every time) and nothing else on disk records a wake at all, which made
@@ -717,16 +727,18 @@ function codexLauncher() {
 // runs while the claim is held, and an exit-2 wake is recorded (the cursor moved past this mail) before the claim is
 // released, so a successor can never wake for the same mail. Returns "deferred" when ownership could not be established:
 // nothing was delivered or written, and the caller keeps the mail pending.
-function deliverWake(waking, urgent) {
+// `unread`: everything unread, from the check just before this wake, or null when that check failed.
+function deliverWake(waking, urgent, unread) {
   if (ownerGone) {
     finish(0);
     return "done";
   }
   let failed = null;
+  let full = null;
   const outcome = asSeat(() => {
     if (CODEX_QUEUE) {
       gate("deliver-codex");
-      const notice = `You have ${waking.length} unread OpenCadre message(s). Use "get_messages" to read them and answer each on its thread.`;
+      const notice = `You have ${waking.length} unread OpenCadre message(s). Use "get_messages" to read them. ${REPLY_RULE}`;
       const launcher = codexLauncher();
       if (!launcher) {
         failed = "OPENCADRE WAKE ERROR: Codex CLI launcher was not found on PATH.";
@@ -740,6 +752,13 @@ function deliverWake(waking, urgent) {
         return;
       }
     }
+    // Noted before the text is sent: mail told to the chat but not noted would only be shown twice, never lost.
+    const idle = canShow && isIdle(shownDir, turnSeat(), shownSession);
+    if (idle && unread) {
+      full = mailInFull(unread);
+      if (full && !noteMailShown(shownDir, shownSeat(), shownSession, { shown: unread.map((m) => m.id) })) full = null;
+    }
+    if (idle) noteTurn(shownDir, turnSeat(), shownSession, "running"); // this wake starts one
     recordWake(waking.length, urgent);
   });
   if (outcome === "deferred") return "deferred";
@@ -754,19 +773,82 @@ function deliverWake(waking, urgent) {
     return "done";
   }
   if (!CODEX_QUEUE) {
-    const next = REWAKE ? "Read them with get_messages and answer each on its thread." : "Read them with get_messages, answer each on its thread, then relaunch this watcher.";
-    say(`OPENCADRE WAKE: ${waking.length} new message(s). ${next}`);
-    for (const m of waking) say(`- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
+    const next = REWAKE ? `Read them with get_messages. ${REPLY_RULE}` : `Read them with get_messages, then relaunch this watcher. ${REPLY_RULE}`;
+    if (full) say(`OPENCADRE WAKE: ${unread.length} new message(s). ${fullMailNote()}\n${full}`);
+    else {
+      say(`OPENCADRE WAKE: ${waking.length} new message(s). ${next}`);
+      for (const m of waking) say(`- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
+    }
   }
   finish(WAKE_CODE);
 }
 
-const wakes = (m) => m.priority !== "low" && (m.awaiting_reply || !isPureAck(m.body));
+const wakes = needsAgent;
 // What ends a hold early. `high` is the obvious one; an awaited question is the other, and it is the
 // sprint's own requirement ("a question still wakes promptly"). A question is addressed work, not the
 // agent-to-agent ping-pong the cooldown exists to damp, so the cooldown must not sit on it. (9d1f.)
-const urgentEnough = (m) => m.priority === "high" || m.priority === "urgent" || Boolean(m.awaiting_reply);
+// So is the answer to a question THIS agent asked (`answers_question`; an older hub never sends it).
+const urgentEnough = (m) => m.priority === "high" || m.priority === "urgent" || Boolean(m.awaiting_reply) || m.answers_question === true;
 const preview = (s) => (s.length > PREVIEW_CHARS ? `${s.slice(0, PREVIEW_CHARS)}…` : s).replace(/\s+/g, " ");
+
+const pollHeaders = () => ({ authorization: `Bearer ${KEY}`, ...SESSION_HEADERS,
+  ...(SESSION_HEADERS[SESSION_HEADER] !== undefined ? { [RESOLVE_ONLY_HEADER]: "1", "x-opencadre-probe": "no-heartbeat" } : {}) });
+
+/** The held mail that still needs a wake. Mail can be read, answered or shown by the Stop hook while it is held here, and
+ * waking for it costs a whole turn that ends in "nothing new". One unread check just before the wake drops it. If the
+ * check fails for any reason, everything wakes: an extra turn, never lost mail. `unread` is all unread mail this chat has
+ * not been shown, also what alone would not wake it, or null when the check failed. `elsewhere`: nothing to wake for but
+ * mail another chat of this seat was just shown, which must be kept until that chat settles it or proves to be gone. */
+async function stillWaiting(waking) {
+  // The awareness Stop hook starts at the same moment and may be writing this very mail into the chat: let it finish.
+  const settleMs = 1500 - process.uptime() * 1000;
+  if (canShow && payload.stop_hook_active === false && settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+  while (canShow && isStopping(shownDir, turnSeat())) await new Promise((r) => setTimeout(r, 100));
+  // Read on each use: the Stop hook may note mail while the request below is out.
+  const notShown = (list) => {
+    if (!canShow) return list;
+    const { settled } = readMailShown(shownDir, shownSeat(), shownSession);
+    return list.filter((m) => !settled.has(m.id));
+  };
+  const answer = (left, unread) => {
+    const { elsewhere } = canShow && left.length > 0 ? readMailShown(shownDir, shownSeat(), shownSession) : { elsewhere: new Set() };
+    return left.length > 0 && left.every((m) => elsewhere.has(m.id)) ? { waking: [], unread, elsewhere: left } : { waking: left, unread, elsewhere: [] };
+  };
+  if (notShown(waking).length === 0) return answer([], null);
+  const unchecked = () => answer(notShown(waking), null);
+  try {
+    const res = await fetch(`${BASE}/v1/messages?peek=true`, { headers: pollHeaders(), signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return unchecked();
+    const { messages } = await res.json();
+    if (!Array.isArray(messages)) return unchecked();
+    const ids = new Set(messages.map((m) => m.id));
+    return answer(notShown(waking).filter((m) => ids.has(m.id)), notShown(messages));
+  } catch {
+    return unchecked();
+  }
+}
+
+/** Wakes for what is held: "done" (delivered), "deferred" (kept, try again after the next poll), "waiting" (the
+ * same, but new mail is taken in meanwhile) or "nothing" (all of it was dealt with, so the cursor moves past it and the
+ * watch goes on). */
+async function wakeForHeld() {
+  const { waking, unread, elsewhere } = await stillWaiting(held.slice());
+  held.length = 0;
+  heldIds.clear();
+  if (elsewhere.length > 0) {
+    holdReal(elsewhere);
+    return "waiting";
+  }
+  if (waking.length === 0) {
+    saveCursor();
+    return "nothing";
+  }
+  if (deliverWake(waking, waking.some(urgentEnough), unread) === "deferred") {
+    holdReal(waking);
+    return "deferred";
+  }
+  return "done";
+}
 
 // On Windows, process.exit() while a timer handle is still closing can trip a libuv
 // assertion (reported live by Antigravity). The request timer is cleared manually
@@ -840,8 +922,7 @@ for (;;) {
     //   device request, so a poll after the TTL would revive the ended row or mint a new one. Only a real chat call may.
     // A named agent has no session, and sends neither.
     const res = await fetch(`${BASE}/v1/messages/wait?peek=true&timeoutSeconds=${pollSeconds}${cursor}`, {
-      headers: { authorization: `Bearer ${KEY}`, ...SESSION_HEADERS,
-        ...(SESSION_HEADERS[SESSION_HEADER] !== undefined ? { [RESOLVE_ONLY_HEADER]: "1", "x-opencadre-probe": "no-heartbeat" } : {}) },
+      headers: pollHeaders(),
       signal: controller.signal,
     });
     if (!res.ok) {
@@ -899,15 +980,10 @@ for (;;) {
   if (held.length > 0) {
     const urgentHeld = held.some(urgentEnough);
     if (urgentHeld || Date.now() - lastWakeAt >= COOLDOWN_MS) {
-      const waking = held.slice();
-      held.length = 0;
-      heldIds.clear();
       // Deferred: ownership could not be established, so the mail stays pending and is tried again after the next poll.
-      if (deliverWake(waking, urgentHeld) === "deferred") {
-        holdReal(waking);
-        continue;
-      }
-      break;
+      const outcome = await wakeForHeld();
+      if (outcome === "deferred") continue;
+      if (outcome === "done") break;
     }
   }
   if (messages.length === 0) continue;
@@ -932,12 +1008,5 @@ for (;;) {
   const off = COOLDOWN_MS === 0;
   const waitedOut = !off && Date.now() - lastWakeAt >= COOLDOWN_MS;
   if (!off && !urgent && !waitedOut) continue;
-  const waking = held.slice();
-  held.length = 0;
-  heldIds.clear();
-  if (deliverWake(waking, urgent) === "deferred") {
-    holdReal(waking);
-    continue;
-  }
-  break;
+  if (await wakeForHeld() === "done") break;
 }

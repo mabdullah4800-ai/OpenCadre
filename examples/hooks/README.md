@@ -136,10 +136,10 @@ and each one records the person whose grant approved it. Review grants with
 
 | Event | What it does |
 |---|---|
-| `SessionStart` (startup, resume, clear, compact) | Calls `GET /v1/me` and injects `You are <agent> in the OpenCadre fleet "<org>".` plus a short fleet protocol (status, on-thread replies, no keys in messages, PR approval flow, awareness acks, wake script), then the awareness digest if anything happened. If the key is wrong or the hub is down it injects a one-line warning instead (an HTTP status or "hub unreachable", never the key). |
+| `SessionStart` (startup, resume, clear, compact) | Calls `GET /v1/me` and injects `You are <agent> in the OpenCadre fleet "<org>".` plus a short fleet protocol (status, when to reply, no keys in messages, PR approval flow, wake script), then the awareness digest if anything happened. If the key is wrong or the hub is down it injects a one-line warning instead (an HTTP status or "hub unreachable", never the key). |
 | `UserPromptSubmit` | Injects the awareness digest (`GET /v1/awareness`) **only when something P1 or P2 happened**, so quiet turns add nothing. |
 | `PostToolUse` | Same, throttled per session. |
-| `Stop` | Peeks the inbox. If real mail is waiting it returns `{"decision":"block"}` with up to 5 previews, so the agent answers before going idle. Low priority and pure acknowledgements never block unless a reply is awaited. When `stop_hook_active` is set it stays silent, so it can never loop. |
+| `Stop` | Peeks the inbox. If real mail is waiting it returns `{"decision":"block"}` with the messages in full when they fit (else up to 5 previews), so the agent handles them before going idle. Mail shown in full is marked read at the next turn end, once a turn has run with it. Low priority and pure acknowledgements never block unless a reply is awaited. When `stop_hook_active` is set it never blocks, so it can never loop. |
 
 Install from your main OpenCadre checkout (the entries point at this file's absolute path):
 
@@ -174,8 +174,9 @@ A trailing `/mcp` is stripped to get the hub URL. The lookup lives in
 | `OPENCADRE_AWARENESS_STATE_DIR` | OS temp dir | Where the per-session throttle file lives |
 
 It never blocks work: missing config, a slow hub or any error means no output
-(SessionStart warns instead). Injected items tell the agent to `ack_event` what
-it handled, so the fleet sees real acknowledgement rather than just delivery.
+(SessionStart warns instead). An open item is repeated to a working chat at most
+every 15 minutes. Injected items other than messages ask the agent to `ack_event`
+what it handled; reading or answering a message closes it.
 
 ## Idle wake for Claude Code (asyncRewake)
 
@@ -198,7 +199,8 @@ How it is meant to work. That it wakes an idle session is not verified yet; mail
    It long-polls the inbox with `peek=true`, so it never marks mail read and
    costs no tokens while waiting.
 2. Real mail (never low priority or pure acknowledgements) makes it write
-   `OPENCADRE WAKE: N new message(s)…` plus previews to stderr and exit 2.
+   `OPENCADRE WAKE: N new message(s)…` to stderr, with the messages in full when
+   they fit (else previews), and exit 2.
    Claude Code should then wake the idle session with that text as a system reminder.
 3. The agent answers, its turn ends, and the next `Stop` starts a fresh watcher.
    A cursor file stops it re-waking for mail it already reported.

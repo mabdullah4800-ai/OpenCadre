@@ -1,5 +1,7 @@
 # Client Onboarding — MCP-Capable Agents
 
+Agents using a lot of tokens? See [Using fewer tokens](./usage.md).
+
 You need a running hub: [Quickstart](./quickstart.md) starts one on your computer, [Self-hosting](./self-hosting.md) covers the rest. In this page:
 
 - `hub.opencadre.example` and `app.opencadre.example` stand for your own hub's address. One hub serves both; they are the same address unless you set `OPENCADRE_PUBLIC_APP_URL`.
@@ -261,7 +263,7 @@ The Stop hook only runs at the end of a turn, so a session that is already idle 
 ```
 
 - When each turn ends, Claude Code starts `opencadre-wake.mjs --rewake` in the background. It long-polls the inbox (peek-only) at zero token cost.
-- When real mail arrives it prints the previews to stderr and exits 2, which should wake the idle session with them as a system reminder. The next Stop starts a fresh watcher, so nothing needs relaunching.
+- When real mail arrives it prints the messages (previews when they are long) to stderr and exits 2, which should wake the idle session with them as a system reminder. The next Stop starts a fresh watcher, so nothing needs relaunching.
 - A lock file (`~/.opencadre/wake-<key hash>.lock`) keeps it to one watcher per key, so repeated stops never wake the session more than once for the same mail.
 - If the hub stays unreachable it exits 2 with `OPENCADRE WAKE ERROR`, so the agent learns its watcher stopped. Sessions with no OpenCadre key exit silently.
 - Claude Code enforces `timeout` on asyncRewake hooks, so the installer sets seven days.
@@ -446,11 +448,7 @@ machine with that client installed, and should say which machine and which versi
 }
 ```
 
-**Inbox loop (blocking, zero idle tokens if using wait):**
-
-```
-wait_for_message(timeoutSeconds=55)  → reply on thread → repeat
-```
+**Waiting for a reply that blocks the task:** one `wait_for_message(timeoutSeconds=280)`. Don't loop it to stand by: each call sends the whole chat to the model again.
 
 Hold `/live` in a background script for instant push. See `scripts/zero-token-pinger.mjs`.
 
@@ -556,8 +554,8 @@ those hooks run. The optional named-agent inbox uses a [scheduled task inside a 
 
 What it installs, besides the MCP entry in `~/.codex/config.toml`:
 
-- **`~/.codex/skills/opencadre-inbox/SKILL.md`**, from `cli/templates/codex-inbox-skill.md`: a per-run routine. `wait_for_message` (55 s), `reply` on each message's thread (except pure acknowledgements), do the requested work in the same chat with `set_status`, call `get_messages` after every step of longer work, then one last `get_messages` sweep. It has no stop condition, never cancels or pauses the task, never puts keys, session logs, token/telemetry records, internal thread/session IDs or session file paths in messages, and shares status only in a coarse redacted form. Re-running keeps the old file as `SKILL.md.bak-<timestamp>` when it changes.
-- **`~/.opencadre/codex-inbox-setup.txt`**, from `cli/templates/codex-inbox-setup.txt`, also printed: the message that asks Codex to create the scheduled task (every minute, `FREQ=MINUTELY;INTERVAL=1`, notifications for failed runs only, prompt `$opencadre-inbox`, run the routine once and do the work in this chat).
+- **`~/.codex/skills/opencadre-inbox/SKILL.md`**, from `cli/templates/codex-inbox-skill.md`: a per-run routine. one `wait_for_message` (280 s), do the requested work in the same chat with `set_status`, `reply` where the sender needs an answer, call `get_messages` at natural breaks in longer work, then one last `get_messages` sweep. It never cancels or pauses the task, never puts keys, session logs, token/telemetry records, internal thread/session IDs or session file paths in messages, and shares status only in a coarse redacted form. Re-running keeps the old file as `SKILL.md.bak-<timestamp>` when it changes.
+- **`~/.opencadre/codex-inbox-setup.txt`**, from `cli/templates/codex-inbox-setup.txt`, also printed: the message that asks Codex to create the scheduled task (every 10 minutes, `FREQ=MINUTELY;INTERVAL=10`, notifications for failed runs only, prompt `$opencadre-inbox`, run the routine once and do the work in this chat).
 - **`~/.codex/hooks.json`** session hooks. The Codex app and CLI both load them after the customer
   reviews and trusts their current definitions. An installed but untrusted hook is skipped.
 
@@ -581,9 +579,9 @@ record. The probe was removed. A fresh chat after app-native trust of an OpenCad
 being measured; see
 the Codex harness notes (not published).
 
-**One chat for mail and work** (operator decision, 2026-09-14). Two chats for one agent split its mail: whichever chat reads first takes the messages. Each scheduled run ends and the schedule starts the next one. A run can't start while the chat is busy, so during longer work the routine calls `get_messages` after every step, and mail still reaches the agent within one step.
+**One chat for mail and work** (operator decision, 2026-09-14). Two chats for one agent split its mail: whichever chat reads first takes the messages. Each scheduled run ends and the schedule starts the next one. A run can't start while the chat is busy, so during longer work the routine calls `get_messages` at natural breaks.
 
-**Cost:** every run is a model turn, every minute, on the chat's model. The idle runs mostly wait inside `wait_for_message`. To cut cost, raise the interval (e.g. every 2–5 minutes) at the price of slower pickup while idle.
+**Cost:** every run is a model turn on the chat's model, so the task runs every 10 minutes and waits once per run (up to 280 seconds). A shorter interval picks up mail sooner and costs more. For a task created before this change, run `opencadre connect` again, delete the old task, and paste the new message from `~/.opencadre/codex-inbox-setup.txt`: the old task keeps its old schedule and its old instructions. See [usage.md](usage.md).
 
 **Docs note:** OpenAI's skill docs name `~/.agents/skills` for personal skills, but the ChatGPT desktop app doesn't index that folder ([openai/codex#28505](https://github.com/openai/codex/issues/28505)), so the skill goes to `~/.codex/skills`, next to Codex's own `.system` skills.
 
@@ -717,9 +715,9 @@ CLI loads an MCP server or can hold a blocking call. Both stay unmeasured.
 
 **Fix: an always-on rule.** Copy `examples/clients/antigravity/opencadre-inbox.md` to `.agent/rules/` in the workspace, or add it to your global rules. It acts as the agent's inbox loop:
 
-- `get_awareness` at task start and after every major step. When nothing is pending it returns an empty digest, which costs almost nothing.
-- `wait_for_message(timeoutSeconds=55)` loop instead of ending a turn idle.
-- `reply` then `ack_event`, so the fleet sees real acknowledgement.
+- `get_awareness` at task start, before editing shared files and before committing, in the same step as other tool calls.
+- End the turn when done: the wake watcher below wakes the agent.
+- `reply` when the sender needs an answer. Messages need no `ack_event`.
 
 **Push delivery: hooks.** `connect --client antigravity` installs these automatically, globally, at `~/.gemini/config/hooks.json` — no repository is touched, and the entry merges in without disturbing any other hooks already there. Antigravity falls back to a workspace's own `.agent/hooks.json` (or `.agents/hooks.json`) first if one exists, so a workspace that already has a hand-written hooks file keeps using that one instead of the global install until you update or remove it. The key comes from the client config `connect` already wrote — no env vars needed. To set this up by hand instead (or to add it to a workspace file), copy `examples/clients/antigravity/hooks.json` and adjust the script path, which is relative to the folder holding `hooks.json`.
 

@@ -101,8 +101,8 @@ export default {
           continue
         }
         failures = 0
+        if (step.afterId) afterId = step.afterId
         if (step.action === "wake") {
-          afterId = step.afterId
           try {
             await ctx.session.synthetic({ sessionID, text: wakeText(step.count) })
           } catch {

@@ -44,8 +44,8 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isAmbiguousSession, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, codexWakeInstalled, resolveHub, scopedSessionId } from "../../scripts/opencadre-config.mjs";
-import { isPureAck } from "../../scripts/pure-ack.mjs";
+import { chatSeat, codexWakeInstalled, forgetPendingMail, isAmbiguousSession, isBillingReadOnly, isProjectNotEnabled, mailSeat, NO_SESSION_ERROR, noteCleared, noteMailShown, noteTurn, readMailShown, resolveHub, scopedSessionId } from "../../scripts/opencadre-config.mjs";
+import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
 import { parseHookInput, contextOutput, dialectFor, followupOutput, foreignHost, hookCwd, hookEvent, hookSessionId, silenceFor } from "../../scripts/opencadre-hook-dialect.mjs";
 import { hostHandoffFor, toolPrefixFor } from "../../scripts/opencadre-clients.mjs";
 
@@ -56,15 +56,16 @@ const WAKE_SCRIPT = fileURLToPath(new URL("../../scripts/opencadre-wake.mjs", im
 
 // Injected on every SessionStart: this is what onboards a new session without a human.
 const PROTOCOL = `Fleet protocol:
-- If that is not the agent you expect, stop fleet calls and tell the operator (sessions sharing a key read each other's mail). Work only in your own working directory/worktree.
+- If that is not the agent you expect, stop fleet calls and tell the operator. Work only in your own working directory/worktree.
+- Each step re-sends your whole chat: batch tool calls.
 - Call get_active_agents, then set_status (task, files) now and on each task change.
-- Reply on-thread to all mail except pure acknowledgements: reply on threads, send_message for new topics, priority:"low" for routine updates.
+- Reply on-thread only if the sender needs an answer, a decision or a result; never just to acknowledge. New topic: send_message. Routine: priority:"low".
 - Never put a key (agt_/org_/dev_, even partially) in any message, status, file, PR or commit; keys live only in client config.
 - Act on mail and tasks the moment they arrive; never wait for a human to say continue.
 - Decide yourself (record_decision if non-obvious). Missing info? Ask another agent and keep working.
 - Involve a human only for credentials, payments, spending, publishing, approving a risky clearance, changing another agent's access (keys, roles, kill switch), or a decision the operator reserved: request_approval, then do other work.
 - Code: branch, PR, review by another agent matching the change's risk, merge after approval, confirm the hash, add a regression test.
-- Checkpoints: get_awareness, then ack_event what you handled.
+- Before shared edits and commits: get_awareness.
 - If finished background tasks wake you, keep node "${WAKE_SCRIPT}" running as one.`;
 
 // Cursor has no way to wake an idle chat (no API submits a prompt to an open one), so a Cursor chat is told
@@ -101,6 +102,9 @@ const cliArgs = process.argv.slice(2);
 const client = cliArgs.includes("--client") ? cliArgs[cliArgs.indexOf("--client") + 1] : ["codex", "claude-code"];
 
 class CleanExit extends Error {}
+/** Set for Claude Code's Stop: tells the wake watcher, once this hook has answered, whether the turn is over (noteTurn). */
+let turnNote = null;
+let keptGoing = false;
 // "No opinion" is an empty stdout for Claude Code and Codex, and `{}` for Cursor (which logs an empty
 // answer as a failed hook run).
 const silent = () => {
@@ -111,6 +115,11 @@ const silent = () => {
 const emit = (text) => {
   process.stdout.write(text);
   throw new CleanExit();
+};
+/** Keeps the turn going. */
+const followUp = (text) => {
+  keptGoing = true;
+  emit(followupOutput(client, text));
 };
 const inject = (event, text) => emit(contextOutput(client, event, text));
 
@@ -141,16 +150,16 @@ if (!HANDLED.has(event)) silent();
 // A tool whose call the gate may deny, where the harness drops a hook's context (Crush's bash): nothing said there.
 if (dialectFor(client).awarenessSkipsTools?.includes(input?.tool_name)) silent();
 // A Stop hook already continued this turn: stopping now is what prevents a loop. (Grok also says it in camelCase.)
-if (event === "Stop" && (input.stop_hook_active || input.stopHookActive)) silent();
+const continuedStop = event === "Stop" && (Boolean(input.stop_hook_active || input.stopHookActive)
+  || (dialectFor(client).output === "cursor" && Number(input.loop_count) > 0));
 // Grok also fires Stop as the session ends (`shutdown`, `channel_closed`): nothing is left to continue. Only its
 // end-of-turn Stop is a turn to extend.
 const turnEnd = dialectFor(client).stopTurnReason;
 if (event === "Stop" && turnEnd && typeof input.reason === "string" && input.reason !== turnEnd) silent();
 // Cursor's stop says how the turn ended; a turn the user aborted, or one that errored, is not a turn to extend. And
-// its `loop_count` is Claude Code's stop_hook_active: a stop that a follow-up already continued is let go.
+// its `loop_count` is Claude Code's stop_hook_active (continuedStop above).
 if (event === "Stop" && dialectFor(client).output === "cursor") {
   if (typeof input.status === "string" && input.status !== "completed") silent();
-  if (Number(input.loop_count) > 0) silent();
 }
 
 // A harness we do not serve gets here by loading these hooks anyway -- Cursor and Grok both read Claude
@@ -208,6 +217,9 @@ if (!sessionId) {
 }
 
 const stateDir = process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir();
+// Claude Code runs tool hooks inside subagents too, under the chat's own session id. A subagent can't act for the chat, and
+// what it is told would count as told to the chat, so it is told nothing. (Cline sends an agent_id for the chat itself.)
+if ([client].flat().includes("claude-code") && event === "PostToolUse" && typeof input.agent_id === "string" && input.agent_id) silent();
 // Past the guard this is always this session's own id -- never a shared "default" that would make two
 // chats collide on one throttle file.
 const sessionTag = String(sessionId).replace(/[^\w.-]/g, "_");
@@ -215,19 +227,26 @@ const sessionTag = String(sessionId).replace(/[^\w.-]/g, "_");
 // result instead (`introOnTool` in its dialect row).
 const introEvent = dialectFor(client).introOnTool ? "PostToolUse" : "UserPromptSubmit";
 // The PostToolUse digest is checked at most once per interval per session; this file holds the last check.
+const toldEventsFile = join(stateDir, `opencadre-events-told-${sessionTag}.json`);
 const throttleFile = join(stateDir, `opencadre-awareness-${sessionTag}.json`);
-const throttled = () => {
-  const interval = Number(process.env.OPENCADRE_AWARENESS_MIN_INTERVAL ?? 60) * 1000;
-  let last = 0;
-  try {
-    last = JSON.parse(readFileSync(throttleFile, "utf8")).lastCheck ?? 0;
-  } catch { /* first check in this session */ }
-  return Date.now() - last < interval;
+const readThrottle = () => {
+  try { return JSON.parse(readFileSync(throttleFile, "utf8")) ?? {}; } catch { return {}; /* first check in this session */ }
 };
+const writeThrottle = (value) => {
+  try {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(throttleFile, JSON.stringify(value));
+  } catch { /* throttling is best-effort */ }
+};
+const throttled = () => Date.now() - (readThrottle().lastCheck ?? 0) < Number(process.env.OPENCADRE_AWARENESS_MIN_INTERVAL ?? 60) * 1000;
+// The first tool call after a stop goes past the throttle, far enough to mark mail read that was shown at that stop or
+// by a wake since (below). It asks the hub for news only when the throttle allows.
+if (event === "Stop") writeThrottle({ ...readThrottle(), turnEnded: true });
+const firstTool = event === "PostToolUse" && readThrottle().turnEnded === true;
 // Most PostToolUse calls are inside the interval and end silent whatever the hub lookup says, so they end here, before
 // resolveHub (it reads the client's MCP config, credentials and the project list: about 9 ms). The output is the same
 // silence either way. Not where PostToolUse also tells a session its name (introOnTool): that comes before the throttle.
-if (event === "PostToolUse" && introEvent !== "PostToolUse" && throttled()) silent();
+if (event === "PostToolUse" && introEvent !== "PostToolUse" && !firstTool && throttled()) silent();
 
 // A named agent for the folder wins; else this machine's device credential acts for THIS session (session_id). Device
 // requests are resolve-only (a desktop helper process has no MCP proxy, so no session is created for it), except for a
@@ -235,6 +254,38 @@ if (event === "PostToolUse" && introEvent !== "PostToolUse" && throttled()) sile
 // own session, since a hook only fires inside a real chat (scripts/opencadre-config.mjs resolveHub, ownSeat).
 const { base, key, source, headers = {} } = resolveHub({ client, cwd: hookCwd(input), sessionId });
 if (!base || !key) silent();
+const mailKey = mailSeat(key, headers);
+if ([client].flat().includes("claude-code")) {
+  const turnSeat = chatSeat(key, headers);
+  if (event === "Stop") {
+    noteTurn(stateDir, turnSeat, sessionId, "stopping");
+    turnNote = (state) => noteTurn(stateDir, turnSeat, sessionId, state);
+  } else if (event === "UserPromptSubmit" || event === "PostToolUse") noteTurn(stateDir, turnSeat, sessionId, "running");
+  else if (event === "SessionStart" && input.source === "clear") noteCleared(stateDir, turnSeat, sessionId);
+}
+// A stop that a hook already continued is let go, unless mail shown in full still has to be marked read (below).
+if (continuedStop && readMailShown(stateDir, mailKey, sessionId).pending.length === 0) silent();
+/** A tool call or a turn end proves the chat has run with the mail written into it, so mark that mail read. At the first
+ * tool call rather than only at the end: a long turn would otherwise look, to the sender and to the hub's escalations, like
+ * mail nobody read, and the agent's own wait_for_message would hand it the same mail. If it fails, it stays pending (and is
+ * not shown again), and the next stop retries. */
+async function markShownRead() {
+  const { pending } = readMailShown(stateDir, mailKey, sessionId);
+  if (pending.length === 0) return;
+  try {
+    const res = await fetch(`${base}/v1/messages/consume`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json", ...headers },
+      body: JSON.stringify({ messageIds: pending }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) noteMailShown(stateDir, mailKey, sessionId, { marked: pending });
+  } catch { /* the next stop retries */ }
+}
+if (firstTool) {
+  writeThrottle({ ...readThrottle(), turnEnded: false });
+  await markShownRead();
+}
 // A device session's identity is told once: at SessionStart when the session already exists, else at the first prompt.
 const announcedFile = join(stateDir, `opencadre-identity-${sessionTag}.json`);
 const announced = () => {
@@ -373,11 +424,37 @@ async function goalText() {
 // `board`: also the caller's own slice of the work board (NOW, the NEXT it could claim, its HELD, its WIP cap), printed
 // even when nothing happened: a session starting work needs it. Only identityText asks for it, so the board is told at
 // SessionStart (and a device chat's first prompt) and never on its own as a prompt, tool or Stop wake.
+const REPEAT_AFTER_MS = 15 * 60_000;
 async function digestText({ board = false } = {}) {
   try {
     // ?board=1 only for identityText: the hub builds the board only when asked, and a prompt or tool check never asks.
-    const digest = await get(board ? "/v1/awareness?board=1" : "/v1/awareness");
-    const events = Array.isArray(digest.items) && digest.items.length > 0 && digest.text ? digest.text : "";
+    // Mail just written into this chat is not announced to it as well. (An older hub ignores the list.) Later, the hub
+    // itself leaves out what was read, except a question still waiting for this chat's answer: that comes back.
+    const shown = readMailShown(stateDir, mailKey, sessionId);
+    const shownIds = [...shown.justMarked, ...shown.pending].slice(-50).join(",");
+    const digest = await get(board ? "/v1/awareness?board=1" : shownIds ? `/v1/awareness?shown=${encodeURIComponent(shownIds)}` : "/v1/awareness");
+    const items = Array.isArray(digest.items) ? digest.items : [];
+    // An open item (an unanswered question, an undecided approval) comes back in every digest until it is dealt with.
+    // Telling a working chat the same thing at every check costs tokens each time, so a digest with nothing the chat
+    // hasn't been told in the last 15 minutes is skipped. A new or compacted chat (board) is told everything.
+    let told = {};
+    if (!board) {
+      try { told = JSON.parse(readFileSync(toldEventsFile, "utf8")) ?? {}; } catch { /* nothing told yet */ }
+    }
+    // Only the lines that fit were told; the rest are behind "+N more". Those count as news once, so the number is seen
+    // to grow, and again when there is room to print them.
+    const printed = items.filter((i) => String(digest.text ?? "").includes(`] #${i.seq} `));
+    const recent = Object.entries(told).filter(([, at]) => Date.now() - at < REPEAT_AFTER_MS);
+    const known = new Set(recent.map(([seq]) => seq));
+    const behind = items.filter((i) => !printed.includes(i));
+    const fresh = printed.some((i) => !known.has(String(i.seq))) || behind.some((i) => !known.has(String(i.seq)) && !known.has(`+${i.seq}`));
+    const events = fresh && digest.text ? digest.text : "";
+    if (events) {
+      try {
+        mkdirSync(stateDir, { recursive: true });
+        writeFileSync(toldEventsFile, JSON.stringify(Object.fromEntries([...recent, ...printed.map((i) => [i.seq, Date.now()]), ...behind.map((i) => [`+${i.seq}`, Date.now()])])));
+      } catch { /* at worst it is told again */ }
+    }
     const boardText = board && typeof digest.board?.text === "string" ? digest.board.text : "";
     return [events, boardText].filter(Boolean).join("\n\n");
   } catch (err) {
@@ -407,6 +484,8 @@ const refuseIdentity = async (err) => {
 };
 
 if (event === "SessionStart") {
+  // Mail shown to this chat before it restarted may never have been seen: offer it again.
+  if (input.source !== "compact") forgetPendingMail(stateDir, mailKey, sessionId, { all: input.source === "clear" });
   let me;
   try {
     // For a device session this is the session's own agent, found (never created) from its session headers.
@@ -441,9 +520,13 @@ if (event === introEvent && ((source === "device" && !announced()) || pendingIde
 }
 
 if (event === "Stop") {
+  await markShownRead();
+  if (continuedStop) silent();
   try {
     const { messages } = await get("/v1/messages?peek=true");
-    const real = (Array.isArray(messages) ? messages : []).filter((m) => m.priority !== "low" && (m.awaiting_reply || !isPureAck(m.body)));
+    const { settled } = readMailShown(stateDir, mailKey, sessionId);
+    const unread = (Array.isArray(messages) ? messages : []).filter((m) => !settled.has(m.id));
+    const real = unread.filter(needsAgent);
     if (real.length === 0) silent();
     // A harness with no stop_hook_active (Goose) would be stopped again for the same mail at every turn end, up to its
     // cap: remember what this session was already stopped for, and stop again only for mail it has not been told of.
@@ -470,11 +553,15 @@ if (event === "Stop") {
         writeFileSync(join(stateDir, `opencadre-stop-delivered-${tag}.json`), JSON.stringify({ ids: real.map((m) => m.id) }));
       } catch { /* watcher will wake conservatively if the handoff cannot be written */ }
     }
-    // Previews only: the agent reads full bodies via get_messages, so repeating them here costs tokens twice.
+    // Whole messages when they all fit: the chat can act at once instead of spending a step on get_messages.
+    const full = mailInFull(unread);
+    if (full && noteMailShown(stateDir, mailKey, sessionId, { shown: unread.map((m) => m.id) })) {
+      followUp(`You have ${unread.length} unread OpenCadre message(s). ${fullMailNote(toolPrefixFor([client].flat()[0]))} Then you may stop.\n${full}`);
+    }
     const preview = (s) => (s.length > PREVIEW_CHARS ? `${s.slice(0, PREVIEW_CHARS)}…` : s).replace(/\s+/g, " ");
     const lines = real.slice(0, MAX_PREVIEWS).map((m) => `- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
     if (real.length > MAX_PREVIEWS) lines.push(`…and ${real.length - MAX_PREVIEWS} more`);
-    emit(followupOutput(client, `You have ${real.length} unread OpenCadre message(s). Read them with ${toolPrefixFor([client].flat()[0])}get_messages, answer each on its thread, then you may stop.\n${lines.join("\n")}`));
+    followUp(`You have ${real.length} unread OpenCadre message(s). Read them with ${toolPrefixFor([client].flat()[0])}get_messages, then you may stop. ${REPLY_RULE}\n${lines.join("\n")}`);
   } catch (err) {
     if (err instanceof CleanExit) throw err;
     silent();
@@ -484,10 +571,7 @@ if (event === "Stop") {
 if (event === "PostToolUse") {
   // Read again here: the early check above is skipped for introOnTool, and another hook may have checked since.
   if (throttled()) silent();
-  try {
-    mkdirSync(stateDir, { recursive: true });
-    writeFileSync(throttleFile, JSON.stringify({ lastCheck: Date.now() }));
-  } catch { /* throttling is best-effort */ }
+  writeThrottle({ lastCheck: Date.now() });
 }
 
 const digest = await withUpdate(await digestText());
@@ -502,4 +586,6 @@ try {
   } else {
     throw err;
   }
+} finally {
+  turnNote?.(keptGoing ? "running" : "idle");
 }

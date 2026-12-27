@@ -134,7 +134,7 @@ function planGeminiHooks({ home, awarenessPath, gatePath, stampPath }) {
  *   beforeSubmitPrompt    awareness: the digest, and the identity if sessionStart ran before the chat existed
  *   postToolUse           awareness: the digest, throttled
  *   stop                  awareness: unread mail becomes a `followup_message`, so the agent answers it before
- *                         going idle, once per stop (`loop_limit: 1`), as Claude Code's Stop blocks once.
+ *                         going idle, once per stop, as Claude Code's Stop blocks once.
  *   preToolUse            the identity stamp, on OpenCadre's own MCP tools only (`opencadre_<tool>`, see below)
  *   beforeShellExecution  the approval gate: a risky command is held before it runs (`failClosed: true`: a gate that
  *                         fails blocks the command instead of letting it run)
@@ -150,9 +150,10 @@ function planCursorHooks({ home, awarenessPath, gatePath, stampPath }) {
     sessionStart: [awareness],
     beforeSubmitPrompt: [awareness],
     postToolUse: [awareness],
-    // One follow-up per stop, as Claude Code's and Codex's Stop blocks once (stop_hook_active): the hook is silent
-    // on a stop that a follow-up already continued, and the limit says the same to Cursor.
-    stop: [{ marker: AWARENESS, handler: { ...awareness.handler, loop_limit: 1 } }],
+    // One follow-up per stop, as Claude Code's and Codex's Stop blocks once (stop_hook_active): the hook never sends one on
+    // a stop that a follow-up already continued. Cursor skips the hook once loop_count reaches the limit, and that second
+    // stop is where mail shown in full is marked read, so the limit is 2.
+    stop: [{ marker: AWARENESS, handler: { ...awareness.handler, loop_limit: 2 } }],
     // Cursor's preToolUse names an MCP call `MCP:<tool>`, WITHOUT its server. The proxy lists the hub's tools to
     // Cursor as `opencadre_<tool>`, so this matcher selects exactly OpenCadre's calls and no other server's.
     ...(stampPath && { preToolUse: [{ marker: STAMP, handler: { command: `node "${stampPath}" --client cursor`, timeout: TIMEOUT, matcher: "^MCP:opencadre_" } }] }),

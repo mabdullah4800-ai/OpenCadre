@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isBillingReadOnly, resolveHub } from "./opencadre-config.mjs";
 import { isMain } from "./cli-build-info.mjs";
-import { isPureAck } from "./pure-ack.mjs";
+import { isPureAck, REPLY_RULE } from "./pure-ack.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAIL_PAGE_LIMIT = 100;
@@ -190,7 +190,7 @@ async function main() {
       const list = await cursorCommand(launcher, ["ls"]);
       ready = Boolean(selectIdleChat(list, { chatId: chat, profile }));
       if (ready) {
-        const notice = `OpenCadre has ${real.length} unread message(s) for this Cursor chat. Call opencadre_get_messages without peek and reply on each returned threadId. If the project tools are missing, reopen the enabled project folder, then retry.`;
+        const notice = `OpenCadre has ${real.length} unread message(s) for this Cursor chat. Call opencadre_get_messages without peek. ${REPLY_RULE} If the project tools are missing, reopen the enabled project folder, then retry.`;
         const sent = await cursorCommand(launcher, ["send", chat, notice]);
         ready = sent?.status === "submitted" || sent?.status === "queued";
       }

@@ -93,7 +93,7 @@ describe("Codex Stop idle wake", { timeout: 20000 }, () => {
     const calls = queued().slice(n);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toEqual(["queue", "--thread", THREAD_A, "--message",
-      'You have 1 unread OpenCadre message(s). Use "get_messages" to read them and answer each on its thread.']);
+      'You have 1 unread OpenCadre message(s). Use "get_messages" to read them. Reply only if the sender needs an answer, a decision or a result; reading a message closes it, so don\'t acknowledge it.']);
     expect(requests.every((u) => u.includes("peek=true"))).toBe(true);
   });
   it("does not queue a second turn for old mail already delivered by awareness Stop", async () => {

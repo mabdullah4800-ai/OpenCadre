@@ -1046,6 +1046,8 @@ function insertMessage(row: {
   priority?: Priority;
   awaitingReply: boolean;
   fileId?: string | null;
+  /** A reply only: it answers a question that was still open, as opposed to a comment on a thread. */
+  closesQuestion?: boolean;
 }): string {
   const id = newId();
   // The fleet protocol forbids keys in messages (AGENT-COORDINATION.md), so a secret-shaped substring here is
@@ -1075,7 +1077,7 @@ function insertMessage(row: {
     emitEvent({
       orgId: row.orgId, type: MESSAGE_EVENT[row.kind], actor: { id: row.fromAgentId, name: row.fromAgentName },
       subjectType: "message", subjectId: id, targetAgentId: row.toAgentId,
-      payload: { threadId: row.threadId, priority: row.priority ?? "medium", ...(row.fileId ? { fileId: row.fileId } : {}) },
+      payload: { threadId: row.threadId, priority: row.priority ?? "medium", ...(row.fileId ? { fileId: row.fileId } : {}), ...(row.closesQuestion === undefined ? {} : { closesQuestion: row.closesQuestion }) },
     });
   })();
   // Real, immediate wake-up for anything long-polling wait_for_message --
@@ -1294,6 +1296,17 @@ export function getMessages(
   return rows.map((r) => ({ ...r, body: maskSecrets(r.body) }));
 }
 
+const closedQuestion = db.prepare(
+  `SELECT json_extract(payload, '$.closesQuestion') AS closes FROM events
+    WHERE org_id = ? AND subject_type = 'message' AND subject_id = ? AND type = 'question.answered'`,
+);
+/** Adds `answers_question: true` to a reply that answered a question its reader had asked. A wake watcher holds ordinary
+ * replies back to group them, but must not sit on an answer its agent is waiting for. */
+export function withAnswerFlag(orgId: string, rows: MessageRecord[]): Array<MessageRecord & { answers_question?: true }> {
+  return rows.map((r) => r.kind === "reply" && (closedQuestion.get(orgId, r.id) as { closes: number | null } | undefined)?.closes === 1
+    ? { ...r, answers_question: true as const } : r);
+}
+
 /** Find past mail the caller sent or received, read or unread. getMessages answers "what is waiting
  * for me" (unread only, by construction); this answers "where is that message from last Tuesday",
  * which nothing could do before: once a row was read it was unreachable except by thread id.
@@ -1412,7 +1425,7 @@ export function reply(
   // Internal only, never exposed via REST/MCP -- see sendMessage's skipDuplicateCheck for why an
   // intentional-fan-out caller (e.g. escalation.ts replying the same body into several operators'
   // separate threads) needs to opt out of the single-turn accidental-repeat guard.
-  opts: { skipDuplicateCheck?: boolean } = {},
+  opts: { skipDuplicateCheck?: boolean; priority?: Priority } = {},
 ): { ok: true } | MessageFailure {
   if (bodyTooLong(body)) return { ok: false, error: MESSAGE_BODY_TOO_LONG };
   // Only the agent a question was asked of can answer it; the asker's own follow-up must not close it.
@@ -1458,6 +1471,9 @@ export function reply(
       orgId, threadId, fromAgentId: from.id, fromAgentName: from.name,
       toAgentId: to.id, toAgentName: to.name,
       body, kind: "reply", awaitingReply: false,
+      // Someone is waiting on the answer to a question, so it is never low: low mail does not wake its reader.
+      priority: pendingQuestion && opts.priority === "low" ? "medium" : opts.priority,
+      closesQuestion: Boolean(pendingQuestion),
     });
     if (original) {
       db.prepare(`UPDATE messages SET awaiting_reply = 0 WHERE id = ?`).run(original.id);

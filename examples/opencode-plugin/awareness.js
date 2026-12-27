@@ -40,7 +40,7 @@ export function formatDigest(body, { maxItems = 5, previewChars = 120 } = {}) {
     lines.push(`- [${item?.priority ?? "?"}] from ${item?.from_agent_name ?? "unknown"}: ${preview.replace(/\s+/g, " ")}`)
   }
   if (items.length > maxItems) lines.push(`…and ${items.length - maxItems} more`)
-  const header = "OpenCadre has mail for this chat. Read it with get_messages, answer each on its thread:"
+  const header = "OpenCadre has mail for this chat. Read it with get_messages. Reply only if the sender needs an answer, a decision or a result:"
   return lines.length > 0 ? `${header}\n${lines.join("\n")}` : header
 }
 

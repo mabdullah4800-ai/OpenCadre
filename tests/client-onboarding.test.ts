@@ -95,13 +95,14 @@ describe("Antigravity client", () => {
 
   // Antigravity holds no connection between steps, so this rule is its inbox
   // loop. Every clause below closes a gap that left messages to it queued.
-  it("inbox rule checks awareness at checkpoints and never idles silently", async () => {
+  it("inbox rule checks awareness at checkpoints, and ends the turn instead of waiting in a loop", async () => {
     const { readFile } = await import("node:fs/promises");
     const rule = await readFile("examples/clients/antigravity/opencadre-inbox.md", "utf8");
     for (const tool of ["get_awareness", "ack_event", "wait_for_message", "set_status", "reply"]) {
       expect(rule).toContain(tool);
     }
-    expect(rule).toMatch(/pure acknowledg/i);
+    expect(rule).toMatch(/Never acknowledge a message/);
+    expect(rule).not.toMatch(/10 times/);
     // Hooks only run inside a turn; the background wake watcher is what wakes an idle agent.
     expect(rule).toMatch(/opencadre-wake\.mjs.*BACKGROUND/s);
   });

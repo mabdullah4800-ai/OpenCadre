@@ -113,7 +113,7 @@ export const CURSOR_HOOKS_PRE_FAILCLOSED = `{
       {
         "command": "node \\"<opencadre-bin>/opencadre-awareness.mjs\\" --client cursor",
         "timeout": 10,
-        "loop_limit": 1
+        "loop_limit": 2
       }
     ],
     "preToolUse": [

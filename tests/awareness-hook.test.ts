@@ -104,7 +104,7 @@ describe("SessionStart onboarding", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     expect(code).toBe(0);
     const text = injected(out).additionalContext;
     expect(text.startsWith(identity(`Onboard ${source} Org`))).toBe(true);
-    for (const rule of ["get_active_agents", "set_status", "pure acknowledgements", "send_message", 'priority:"low"', "Never put a key", "not the agent you expect", "own working directory", "never wait for a human", "regression test", "get_awareness", "ack_event", "opencadre-wake.mjs"]) {
+    for (const rule of ["get_active_agents", "set_status", "never just to acknowledge", "needs an answer, a decision or a result", "send_message", 'priority:"low"', "Never put a key", "not the agent you expect", "own working directory", "never wait for a human", "regression test", "get_awareness", "opencadre-wake.mjs"]) {
       expect(text).toContain(rule);
     }
     expect(text).not.toContain("[P");
@@ -492,15 +492,15 @@ describe("a connected machine: each session is its own agent", { timeout: SPAWN_
 describe("Stop keeps the agent answering real mail", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
   const decision = (out: string) => JSON.parse(out) as { decision: string; reason: string };
 
-  it("blocks with previews when real mail is waiting, and leaves it unread", async () => {
+  it("blocks with previews when the mail doesn't fit in full, and leaves it unread", async () => {
     const { orgId, other, env } = setup("Stop Mail Org");
     await sendMessage(orgId, other, "Claude-Me", "please review PR 60", "high");
-    for (let i = 1; i <= 5; i++) await sendMessage(orgId, other, "Claude-Me", `routine question ${i} ${"x".repeat(200)}`);
+    for (let i = 1; i <= 5; i++) await sendMessage(orgId, other, "Claude-Me", `routine question ${i} ${"x".repeat(2100)}`);
     const { code, out } = await runHook({ event: "Stop", env, input: { stop_hook_active: false } });
     expect(code).toBe(0);
     const { decision: d, reason } = decision(out);
     expect(d).toBe("block");
-    expect(reason).toMatch(/^You have 6 unread OpenCadre message\(s\)\. Read them with get_messages, answer each on its thread, then you may stop\./);
+    expect(reason).toMatch(/^You have 6 unread OpenCadre message\(s\)\. Read them with get_messages, then you may stop\./);
     expect(reason).toContain("- [high] from Codex-Other: please review PR 60");
     expect(reason).toContain("…and 1 more");
     for (const line of reason.split("\n").slice(1)) expect(line.length).toBeLessThan(170);
@@ -530,7 +530,7 @@ describe("Stop keeps the agent answering real mail", { timeout: SPAWN_TEST_TIMEO
     expect(typeof ids[0]).toBe("string");
   });
 
-  it("stays silent for low priority and pure acknowledgements, unless a reply is awaited", async () => {
+  it("stays silent for low priority and pure acknowledgements, unless a reply is awaited; then it shows all of them", async () => {
     const { orgId, other, env } = setup("Stop Quiet Org");
     await sendMessage(orgId, other, "Claude-Me", "fyi, nightly build green", "low");
     await sendMessage(orgId, other, "Claude-Me", "thanks");
@@ -538,7 +538,9 @@ describe("Stop keeps the agent answering real mail", { timeout: SPAWN_TEST_TIMEO
 
     void askClarification(orgId, other, "Claude-Me", "thanks", 1);
     await new Promise((r) => setTimeout(r, 50));
-    expect(decision((await runHook({ event: "Stop", env })).out).reason).toContain("You have 1 unread");
+    const { reason } = decision((await runHook({ event: "Stop", env })).out);
+    expect(reason).toContain("You have 3 unread");
+    expect(reason).toContain("awaiting your reply");
   });
 
   it("never loops: silent when this turn was already continued by a Stop hook", async () => {

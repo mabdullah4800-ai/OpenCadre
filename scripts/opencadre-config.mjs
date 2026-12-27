@@ -1619,3 +1619,109 @@ export function composeGateConfig({ home = {}, envFile = {}, repo = {}, env = {}
   }
   return { cfg, repoIgnored, allowKnobs, warnings };
 }
+
+// --- Mail a hook showed in full ----------------------------------------------
+// A hook or the wake watcher may write whole messages into a chat, which saves the chat a get_messages call (a whole
+// model step). The mail stays unread on the hub until that chat's next tool call or turn end proves a turn ran after it
+// was shown: only then does the awareness hook mark it read. `pending` = shown, not proven; `done` = marked read. A chat
+// that restarts first drops its `pending`, so the mail is offered again. Ids only, never text.
+//
+// The notes are kept in one folder per SEAT, which the hooks and the wake watcher compute alike: the key plus the host
+// session id (else the session id). A watcher outlives /clear, which changes the session id but not the seat. One seat can
+// also hold several chats at once (a `claude -p` helper started by the chat, two chats on one agent key), so each session
+// writes only its own file in there. Mail is per project too: a chat on a connected computer is another agent in each one.
+export const chatSeat = (key, headers = {}) => `${key}\n${headers[HOST_SESSION_HEADER] || headers[SESSION_HEADER] || ""}`;
+export const mailSeat = (key, headers = {}) => `${chatSeat(key, headers)}\n${headers[PROJECT_HEADER] || ""}`;
+const MINUTE_MS = 60_000;
+const NOTE_KEPT_MS = 7 * 24 * 60 * MINUTE_MS; // as long as a watcher can live
+const shortHash = (value) => createHash("sha256").update(String(value)).digest("hex").slice(0, 24);
+const seatFolder = (dir, kind, seat) => join(dir, `opencadre-${kind}-${shortHash(seat)}`);
+/** Every session's note for this seat. One that can't be read comes back as {}: known to exist, state unknown. */
+function readNotes(dir, kind, seat) {
+  const folder = seatFolder(dir, kind, seat);
+  let names = [];
+  try { names = readdirSync(folder).filter((name) => name.endsWith(".json")); } catch { /* none yet */ }
+  return names.map((name) => {
+    try { return JSON.parse(readFileSync(join(folder, name), "utf8")) ?? {}; } catch { return {}; }
+  });
+}
+function writeNote(dir, kind, seat, session, note) {
+  const folder = seatFolder(dir, kind, seat), file = join(folder, `${shortHash(session)}.json`);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (!existsSync(file)) { // a new session: sweep the notes of long-gone ones
+    for (const name of readdirSync(folder)) {
+      try { if (Date.now() - statSync(join(folder, name)).mtimeMs > NOTE_KEPT_MS) rmSync(join(folder, name)); } catch { /* the next one tries */ }
+    }
+  }
+  writeFileSync(file, JSON.stringify({ ...note, session }), { mode: 0o600 });
+}
+const isRecent = (at, ms) => Date.now() - at < ms;
+
+/** `pending`: shown to this session, not proven. `settled`: that, and all mail marked read: never shown to it again.
+ * `elsewhere`: shown to another chat of the seat in the last 10 minutes and not proven. That chat's first tool call settles
+ * it, or the chat is gone and the mail is still owed to someone: the wake watcher waits, and nothing ever drops it. `justMarked`: marked read in the last
+ * 15 minutes. */
+export function readMailShown(dir, seat, session) {
+  const notes = readNotes(dir, "mail-shown", seat);
+  const own = notes.find((n) => n.session === session);
+  const done = notes.flatMap((n) => Object.entries(n.done ?? {}));
+  const pending = Object.keys(own?.pending ?? {});
+  const settled = new Set([...pending, ...done.map(([id]) => id)]);
+  const others = notes.filter((n) => n !== own).flatMap((n) => Object.entries(n.pending ?? {}));
+  return {
+    pending,
+    settled,
+    elsewhere: new Set(others.filter(([id, at]) => isRecent(at, 10 * MINUTE_MS) && !settled.has(id)).map(([id]) => id)),
+    justMarked: done.filter(([, at]) => isRecent(at, 15 * MINUTE_MS)).map(([id]) => id),
+  };
+}
+/** Notes ids for this session: `shown` become pending, `marked` move from pending to done. Returns false when it could not
+ * be saved: the caller must then not claim the mail was shown in full. */
+export function noteMailShown(dir, seat, session, { shown = [], marked = [] }) {
+  const own = readNotes(dir, "mail-shown", seat).find((n) => n.session === session);
+  const now = Date.now(), pending = { ...own?.pending }, done = { ...own?.done };
+  for (const id of shown) pending[id] = now;
+  for (const id of marked) { delete pending[id]; done[id] = now; }
+  const last = (map) => Object.fromEntries(Object.entries(map).slice(-200));
+  try {
+    writeNote(dir, "mail-shown", seat, session, { pending: last(pending), done: last(done) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** The chat restarted, so what it was shown but didn't act on is offered again. After /clear (`all`) that is the seat's
+ * whole list: the mail was shown under the session id the chat had before. */
+export function forgetPendingMail(dir, seat, session, { all = false } = {}) {
+  for (const note of readNotes(dir, "mail-shown", seat)) {
+    if (!note.session || !(all || note.session === session) || Object.keys(note.pending ?? {}).length === 0) continue;
+    try { writeNote(dir, "mail-shown", seat, note.session, { pending: {}, done: note.done }); } catch { /* it stays noted for 10 minutes */ }
+  }
+}
+
+// Whether the seat's chat is in the middle of a turn, for the Claude Code wake watcher. Mail may be written out whole only
+// while the chat is idle: a wake that lands in a running turn is queued by the client, and that turn's own end would prove
+// nothing. The awareness hook writes it: "running" when a prompt or a tool call shows a turn, "stopping" while its Stop
+// hook decides, then "idle", or "running" if it kept the turn going.
+const RUNNING_MAX_MS = 60 * MINUTE_MS; // tool calls renew it; after that the turn was interrupted or the chat closed
+const STOPPING_MAX_MS = 12_000; // longer than the hook's own 10 s limit: after that it was killed, and the turn is over
+const turnState = ({ state, at }) => (state === "stopping" ? (isRecent(at, STOPPING_MAX_MS) ? state : "idle")
+  : state === "running" && !isRecent(at, RUNNING_MAX_MS) ? "gone" : state ?? "unknown");
+export const isStopping = (dir, seat) => readNotes(dir, "turn", seat).some((n) => turnState(n) === "stopping");
+/** Whether THIS session is known to be idle. Never guessed from the seat's other chats: when unsure, the wake is a preview. */
+export const isIdle = (dir, seat, session) => {
+  const own = readNotes(dir, "turn", seat).find((n) => n.session === session);
+  return own !== undefined && turnState(own) === "idle";
+};
+export function noteTurn(dir, seat, session, state) {
+  try { writeNote(dir, "turn", seat, session, { state, at: Date.now() }); } catch { /* unknown: the watcher sends a preview */ }
+}
+/** /clear ended one of the seat's sessions, and nothing says which: forget the idle ones. A watcher whose session is
+ * forgotten here sends one preview; the next turn end notes the session again. */
+export function noteCleared(dir, seat, session) {
+  const folder = seatFolder(dir, "turn", seat);
+  for (const note of readNotes(dir, "turn", seat)) {
+    if (!note.session || note.session === session || turnState(note) !== "idle") continue;
+    try { rmSync(join(folder, `${shortHash(note.session)}.json`)); } catch { /* only an idle note */ }
+  }
+}
