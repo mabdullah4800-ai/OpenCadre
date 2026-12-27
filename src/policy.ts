@@ -82,6 +82,9 @@ export function evaluate(event: EventRecord, viewer: Viewer, actorProject: strin
     const verdict = DIRECTED[event.type];
     if (!verdict) return null;
     if (event.type === "message.sent" && payload.priority === "high") return { priority: 1, reason: "a message to you marked high priority" };
+    // A comment on a thread is logged as the same event as an answer. Only the answer to an open question is P1; events
+    // from before this was recorded keep P1.
+    if (event.type === "question.answered" && payload.closesQuestion === false && payload.priority !== "high") return { priority: 2, reason: "a reply to you" };
     return verdict;
   }
 

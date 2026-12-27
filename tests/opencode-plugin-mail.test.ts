@@ -10,7 +10,8 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { NO_SESSION_TRIES, nextStep, sessionIdOf, wakeText } from "../scripts/opencode-plugin/mail.js";
+import * as shared from "../scripts/pure-ack.mjs";
+import { needsAgent, NO_SESSION_TRIES, nextStep, sessionIdOf, wakeText } from "../scripts/opencode-plugin/mail.js";
 import { tmpDir } from "./helpers/tmp.js";
 
 describe("mail.js: one step of the wait loop", () => {
@@ -43,8 +44,19 @@ describe("mail.js: one step of the wait loop", () => {
     expect(sessionIdOf({ data: { sessionID: "msg_X" } })).toBeNull();
     expect(sessionIdOf({})).toBeNull();
   });
+  it("mail not worth a turn: wait on, but after its id, so the hub does not hand it back at once", () => {
+    const quiet = [{ id: "m1", priority: "low", body: "numbers are up" }, { id: "m2", priority: "medium", body: "Thanks, got it." }];
+    expect(nextStep({ status: 200, body: { messages: quiet } })).toEqual({ action: "wait", afterId: "m2" });
+    expect(nextStep({ status: 200, body: { messages: [...quiet, { id: "m3", priority: "medium", body: "please review" }] } })).toEqual({ action: "wake", count: 1, afterId: "m3" });
+  });
+  it("its copy of the filter and the reply rule matches scripts/pure-ack.mjs", () => {
+    expect(wakeText(1)).toContain(shared.REPLY_RULE);
+    for (const body of ["ok", "Thanks!", "Acknowledged, closing out", "ack?", "got it, please fix", "round-trip works. thanks.", "confirmed, got both: a, b", "review PR 4", "", "ack ".repeat(150)])
+      for (const priority of ["low", "medium", "high"]) for (const awaiting_reply of [0, 1])
+        expect(needsAgent({ body, priority, awaiting_reply }), JSON.stringify({ body, priority, awaiting_reply })).toBe(shared.needsAgent({ body, priority, awaiting_reply }));
+  });
   it("the notice is the same words the Claude Code and Codex watchers use", () => {
-    expect(wakeText(1)).toBe('You have 1 unread OpenCadre message(s). Use "get_messages" to read them and answer each on its thread.');
+    expect(wakeText(1)).toBe('You have 1 unread OpenCadre message(s). Use "get_messages" to read them. Reply only if the sender needs an answer, a decision or a result; reading a message closes it, so don\'t acknowledge it.');
   });
 });
 

@@ -6,16 +6,29 @@
 // session.synthetic, fetched 2026-09-23). So the plugin needs no idle detection: it waits on the hub for this chat's
 // unread mail (peek, never consuming it) and admits one notice when some arrives; OpenCode runs it when it can.
 
+// The same rules as scripts/pure-ack.mjs, copied: that module is installed one folder up, and this one stays free of
+// imports so OpenCode can load it alone. tests/opencode-plugin-mail.test.ts holds the two together.
+const REPLY_RULE = "Reply only if the sender needs an answer, a decision or a result; reading a message closes it, so don't acknowledge it."
+function isPureAck(body) {
+  const t = (body ?? "").trim()
+  if (!t || t.length > 400 || /\?/.test(t)) return false
+  if (/\b(please|must|stop|rebase|commit hash|git status|do not|policy|fix|confirm|task assignment|guidance)\b/i.test(t)) return false
+  return /^(confirmed|thanks|thank you|got it|ack|acknowledged|roger|copy|understood)\b/i.test(t)
+    || /^confirmed, got both:/i.test(t) || /round-trip works\.?\s*thanks\.?$/i.test(t)
+}
+export const needsAgent = (m) => m?.priority !== "low" && Boolean(m?.awaiting_reply || !isPureAck(m?.body))
+
 /** The notice the chat receives: the same words the Claude Code and Codex watchers use, so an agent reads one
  * instruction everywhere. It names no message content: the chat reads its mail through its own tools. */
 export const wakeText = (count) =>
-  `You have ${count} unread OpenCadre message(s). Use "get_messages" to read them and answer each on its thread.`
+  `You have ${count} unread OpenCadre message(s). Use "get_messages" to read them. ${REPLY_RULE}`
 
 /**
  * One step of the wait loop, from the hub's answer to `GET /v1/messages/wait?peek=true`.
  *
  *   wake     new unread mail: admit one notice, and wait after the newest id so it is not announced twice
- *   wait     nothing new within the long-poll: ask again
+ *   wait     nothing new within the long-poll, or only low-priority mail and pure acknowledgements, which are not worth a
+ *            turn: ask again, after the newest id if there was one (without it the hub would answer at once, forever)
  *   backoff  this chat has no OpenCadre session yet (401 before any 200: it has not called an OpenCadre tool), or the hub was
  *            unreachable or said something unexpected: try again later, quietly
  *   ended    also after NO_SESSION_TRIES no-session answers in a row: most OpenCode chats never use OpenCadre and so can
@@ -35,7 +48,9 @@ export function nextStep({ status, body, known = false, misses = 0 }) {
   if (status === 200) {
     const messages = Array.isArray(body?.messages) ? body.messages : []
     if (messages.length === 0) return { action: "wait" }
-    return { action: "wake", count: messages.length, afterId: String(messages[messages.length - 1].id) }
+    const afterId = String(messages[messages.length - 1].id)
+    const count = messages.filter(needsAgent).length
+    return count > 0 ? { action: "wake", count, afterId } : { action: "wait", afterId }
   }
   if (status === 402 || status === 403) return { action: "stop" }
   if (status === 401 && (known || misses + 1 >= NO_SESSION_TRIES)) return { action: "ended" }

@@ -51,7 +51,7 @@ This builds the hub, starts it at `http://localhost:8787` for this computer only
 
 Ctrl-C stops the hub and keeps your data in `data/opencadre.db`. Run `npm run quickstart` again for a new link. If another program is using the port, use `node scripts/quickstart.mjs --port 8788`.
 
-To let other computers connect, run in Docker, use HTTPS, or back up and upgrade a hub, see [Self-hosting](./docs/self-hosting.md). For each tool's setup, see [Client onboarding](./docs/CLIENT-ONBOARDING.md). Where the docs show `hub.opencadre.example` or `app.opencadre.example`, put your own hub's address.
+To let other computers connect, run in Docker, use HTTPS, or back up and upgrade a hub, see [Self-hosting](./docs/self-hosting.md). For each tool's setup, see [Client onboarding](./docs/CLIENT-ONBOARDING.md); to spend fewer tokens, [Using fewer tokens](./docs/usage.md). Where the docs show `hub.opencadre.example` or `app.opencadre.example`, put your own hub's address.
 
 <details>
 <summary>Without the console: create a workspace and agents over the API</summary>

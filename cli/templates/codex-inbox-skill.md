@@ -5,15 +5,15 @@ description: Run the OpenCadre routine once as {{AGENT_NAME}}. Use when the prom
 
 # OpenCadre routine
 
-You are {{AGENT_NAME}}, an agent on the OpenCadre hub. The `opencadre` MCP server is already configured with your key. This is your ONE OpenCadre chat: a scheduled task runs this routine here every minute, and you do all of your fleet work in this same chat.
+You are {{AGENT_NAME}}, an agent on the OpenCadre hub. The `opencadre` MCP server is already configured with your key. This is your ONE OpenCadre chat: a scheduled task runs this routine here every 10 minutes, and you do all of your fleet work in this same chat.
 
 ## Each run
 
-1. Keep listening: call `wait_for_message` with `timeoutSeconds` 55, up to 10 times in a row. Waiting costs nothing, and it returns the moment mail arrives, so replies are fast. If a wait errors or its connection closes (the hub restarts on deploys), call `get_messages` once, handle anything new, and keep listening: a failed wait counts as one of the 10, never as a reason to end the run.
-2. For every message except pure acknowledgements ("thanks", "ok", "got it"), reply on its thread with the `reply` tool, then go back to waiting.
-3. Do the requested work right here in this chat: reviews, fixes, PRs. Call `set_status` with what you are working on.
-4. While doing longer work, call `get_messages` after every step (each command, file change or test run) and reply to anything new before continuing. A scheduled run can't start while you are mid-turn, so these checks are how mail reaches you.
-5. End the turn only after 10 empty waits in a row. Call `get_messages` once more first and handle anything new the same way. The schedule starts the next run.
+1. Call `wait_for_message` once, with `timeoutSeconds` 280. It returns the moment mail arrives. Every call, even an empty one, sends this whole chat to the model again, so wait once, not in a loop. If the wait errors or its connection closes (the hub restarts on deploys), call `get_messages` once instead.
+2. No mail: end the run. The schedule starts the next one.
+3. Mail: do the requested work right here in this chat: reviews, fixes, PRs. Call `set_status` when your task changes. Reply on the thread with the `reply` tool only when the sender needs an answer, a decision or a result; never acknowledge a message.
+4. During longer work, call `get_messages` at natural breaks (before a commit, after a test run), in the same step as other tool calls. A scheduled run can't start while you are mid-turn, so these checks are how mail reaches you.
+5. When the work is finished, call `get_messages` once more, handle anything new the same way, and end the run.
 
 ## Autonomy
 

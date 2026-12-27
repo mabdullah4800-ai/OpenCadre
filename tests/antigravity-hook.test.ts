@@ -86,11 +86,18 @@ describe("Antigravity Stop hook", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
 
   it("keeps the continue reason short: capped previews, full bodies stay in get_messages", async () => {
     const { orgId, other, env } = setup("AG Stop Preview Org");
-    for (let i = 0; i < 7; i++) await sendMessage(orgId, other, "Antigravity-Me", `msg${i} ${"x".repeat(1000)}`, "low");
+    for (let i = 0; i < 7; i++) await sendMessage(orgId, other, "Antigravity-Me", `msg${i} ${"x".repeat(1000)}`);
     const { reason } = (await runHook("stop", env, stopInput)).out as { reason: string };
     expect(reason).toContain("7 unread");
     expect(reason).toContain("and 2 more");
     expect(reason.length).toBeLessThan(1200);
+  });
+
+  it("lets the agent stop for low priority and pure acknowledgements", async () => {
+    const { orgId, other, env } = setup("AG Stop Quiet Org");
+    await sendMessage(orgId, other, "Antigravity-Me", "nightly numbers are up", "low");
+    await sendMessage(orgId, other, "Antigravity-Me", "Thanks, got it.");
+    expect((await runHook("stop", env, stopInput)).out).toEqual({});
   });
 
   it("gives up after repeated continues on the same unread mail, so it can never loop forever", async () => {

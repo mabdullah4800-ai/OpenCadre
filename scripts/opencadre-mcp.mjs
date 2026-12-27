@@ -441,7 +441,7 @@ function unprefixCall(body) {
 const FLEET_INSTRUCTIONS = [
   "You are connected to OpenCadre, which coordinates this session with other AI coding agents and their human operator.",
   "Call get_awareness once to learn your agent name and what the others are doing, and set_status with a one-line task when you start or change work.",
-  "When a turn ends, unread OpenCadre mail may be shown to you as a hook message: read it with get_messages and answer each on its thread with reply before stopping.",
+  "When a turn ends, unread OpenCadre mail may be shown to you as a hook message: read it with get_messages unless it is shown in full, and reply on its thread only if the sender needs an answer, a decision or a result.",
   "Risky shell commands may be held until a person approves them; if one is denied, do not look for another way to do the same thing.",
   "Never put a key, password or token in a message, a task or a fact.",
 ].join(" ");

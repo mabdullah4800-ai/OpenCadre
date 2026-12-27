@@ -1619,3 +1619,29 @@ export function composeGateConfig({ home = {}, envFile = {}, repo = {}, env = {}
   }
   return { cfg, repoIgnored, allowKnobs, warnings };
 }
+
+// --- Mail a hook showed in full ----------------------------------------------
+// A hook or the wake watcher may write whole messages into a chat, which saves the chat a get_messages call (a whole
+// model step). The mail stays unread on the hub until this chat's NEXT turn end proves a turn ran after it was shown:
+// only then does the awareness Stop hook mark it read. `pending` = shown, not proven; `done` = marked read. A chat that
+// is restarted first drops `pending`, so the mail is offered again. Ids only, never text.
+const mailShownFile = (dir, sessionId) => join(dir, `opencadre-mail-shown-${createHash("sha256").update(String(sessionId)).digest("hex").slice(0, 24)}.json`);
+const idList = (v) => (Array.isArray(v) ? v.filter((id) => typeof id === "string") : []);
+export function readMailShown(dir, sessionId) {
+  try {
+    const saved = JSON.parse(readFileSync(mailShownFile(dir, sessionId), "utf8"));
+    return { pending: idList(saved?.pending), done: idList(saved?.done) };
+  } catch {
+    return { pending: [], done: [] };
+  }
+}
+/** Returns false when it could not be saved: the caller must then not claim the mail was shown in full. */
+export function writeMailShown(dir, sessionId, { pending, done }) {
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(mailShownFile(dir, sessionId), JSON.stringify({ pending: [...new Set(pending)].slice(-200), done: [...new Set(done)].slice(-200) }), { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -6,6 +6,7 @@ import { sweepTimeline } from "./timeline.js";
 import { maybeEmitConnectorItem } from "./connector-digest.js";
 import { awarenessBoard, type AwarenessBoard } from "./task-board.js";
 import { asData } from "./agent-text.js";
+import { MESSAGE_EVENT_TYPES } from "./scope.js";
 import { liveClaimsOf, wipCapFor } from "./tasks.js";
 
 /** Awareness digest (Ambient Awareness v1, slice 3): what changed that matters
@@ -77,7 +78,8 @@ function summarize(e: EventRecord): string {
       return `${who} sent you a message (read it with get_messages${thread})`;
     }
     case "question.asked": return `${who} asked you a question (reply on thread ${p.threadId})`;
-    case "question.answered": return `${who} answered your question on thread ${p.threadId}`;
+    case "question.answered": return (p.closesQuestion as unknown) === false
+      ? `${who} replied to you (read it with get_messages; thread ${p.threadId})` : `${who} answered your question on thread ${p.threadId}`;
     case "approval.requested": return `${who} needs your approval: ${p.action}`;
     case "approval.decided": return `${who} ${p.decision === "approve" ? "approved" : "denied"} your request${p.note ? `: ${p.note}` : ""}`;
     case "approval.expired": return `your approval request expired: ${p.action}`;
@@ -112,7 +114,8 @@ function render(after: number, items: AwarenessItem[], background: AwarenessDige
   const counts = Object.entries(background).map(([type, n]) => `${n} ${BACKGROUND_LABEL[type as EventType] ?? type}`);
   const footer = [
     counts.length ? `Background: ${counts.join(", ")}.` : "",
-    items.some((i) => i.directed) ? "Ack what you've handled with ack_event(seq, outcome)." : "",
+    // Reading or answering a message closes its event (src/deliveries.ts), so an ack for one is a wasted step.
+    items.some((i) => i.directed && !(MESSAGE_EVENT_TYPES as readonly string[]).includes(i.type)) ? "Ack what you've handled with ack_event(seq, outcome)." : "",
   ].filter(Boolean);
 
   const lines = [header];

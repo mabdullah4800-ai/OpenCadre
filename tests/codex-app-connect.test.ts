@@ -106,7 +106,7 @@ describe("opencadre connect --client codex: ChatGPT desktop app setup", () => {
     expect(skill).toMatch(/^---\nname: opencadre-inbox\ndescription: .+\n---\n/);
     expect(skill).toContain(`You are ${agentName}`);
     expect(skill).not.toContain("{{");
-    for (const phrase of ["`wait_for_message`", "`timeoutSeconds` 55", "`reply`", "`get_messages`", "`set_status`", "this same chat", "after every step", "up to 10 times in a row", "a failed wait counts as one of the 10","Never put API keys", "Never cancel or pause this scheduled task", "Keep replies short"]) {
+    for (const phrase of ["`wait_for_message`", "`timeoutSeconds` 280", "`reply`", "`get_messages`", "`set_status`", "this same chat", "at natural breaks", "wait once, not in a loop", "never acknowledge a message", "Never put API keys", "Never cancel or pause this scheduled task", "Keep replies short"]) {
       expect(skill).toContain(phrase);
     }
     expect(skill).toContain("Never include internal session logs, token or telemetry records, internal thread/session IDs, or local session file paths in OpenCadre messages; summarize in plain words instead");
@@ -120,7 +120,7 @@ describe("opencadre connect --client codex: ChatGPT desktop app setup", () => {
     const { home, key, r } = await connected();
     const setup = readFileSync(setupFile(home), "utf8");
     expect(setup.trim()).toBe(TEMPLATE_SETUP);
-    expect(setup).toContain("FREQ=MINUTELY;INTERVAL=1");
+    expect(setup).toContain("FREQ=MINUTELY;INTERVAL=10");
     expect(setup).toContain("$opencadre-inbox");
     expect(setup).toMatch(/failed runs only/);
     // An in-chat scheduled task inherits the chat's model, so the model is picked in the chat, not the task.

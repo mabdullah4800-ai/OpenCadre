@@ -34,6 +34,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOST_SESSION_HEADER, resolveHub, SESSION_HEADER } from "../../scripts/opencadre-config.mjs";
 import { hookCwd } from "../../scripts/opencadre-hook-dialect.mjs";
+import { needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
 
 // Continues allowed on the same unread mail before the agent may stop anyway,
 // e.g. when it cannot reach its MCP tools to read it.
@@ -91,7 +92,7 @@ if (!base || !key) done();
 const PROTOCOL = [
   "Fleet protocol (full rules: the OpenCadre block in ~/.gemini/GEMINI.md; read it now if this conversation hasn't):",
   "- If that is not the agent you expect, stop fleet calls and tell the operator. Work only in your own folder.",
-  "- set_status now and on every task change. Reply on-thread to every message except pure acknowledgements.",
+  "- set_status now and when your task or files change. Reply on-thread when the sender needs an answer, a decision or a result; never acknowledge a message.",
   "- Never put a key (agt_/org_, even partially) in any message, status, file, PR or commit.",
   "- Act on mail and tasks the moment they arrive; never wait for a human to say continue.",
   "- Decide yourself (record_decision if non-obvious). Missing info? Ask another agent and keep working.",
@@ -177,8 +178,10 @@ try {
       if (USAGE_LIMIT_ERROR.test(String(input.error))) await postUsage(true);
       done();
     }
-    const { messages } = await get("/v1/messages?peek=true");
-    if (!Array.isArray(messages) || messages.length === 0) done();
+    const { messages: unread } = await get("/v1/messages?peek=true");
+    // The same filter every other client uses: low priority and pure acknowledgements are not worth another turn.
+    const messages = (Array.isArray(unread) ? unread : []).filter(needsAgent);
+    if (messages.length === 0) done();
     if (shouldGiveUp(input.conversationId, messages.map((m) => m.id))) done();
     // Previews only: the agent reads full bodies via get_messages, so repeating them here costs tokens twice.
     const preview = (s) => (s.length > PREVIEW_CHARS ? `${s.slice(0, PREVIEW_CHARS)}…` : s).replace(/\s+/g, " ");
@@ -186,7 +189,7 @@ try {
     if (messages.length > MAX_PREVIEWS) lines.push(`- …and ${messages.length - MAX_PREVIEWS} more`);
     done({
       decision: "continue",
-      reason: `You have ${messages.length} unread OpenCadre message(s). Call get_messages, answer each on its thread, then you may stop.\n${lines.join("\n")}`,
+      reason: `You have ${messages.length} unread OpenCadre message(s). Call get_messages, then you may stop. ${REPLY_RULE}\n${lines.join("\n")}`,
     });
   }
 
