@@ -1836,7 +1836,7 @@ app.get("/v1/awareness", requireAgentAuth, (req: AuthedRequest, res) => {
   // ?board=1 adds the caller's own work board (src/task-board.ts); it is built only when asked for.
   // ?shown=<message ids>: mail this chat's hook already showed it in full (examples/hooks/opencadre-awareness.mjs).
   const shown = typeof req.query.shown === "string" ? req.query.shown.split(",").slice(0, 100) : undefined;
-  res.json(getAwareness(req.orgId!, req.agentId!, { since, shown, board: req.query.board === "1" || req.query.board === "true" }));
+  res.json(getAwareness(req.orgId!, req.agentId!, { since, shown, board: req.query.board === "1" || req.query.board === "true", updatesOff: req.headers["x-opencadre-updates"] === "off" }));
 });
 
 app.get("/v1/deliveries", requireAgentAuth, (req: AuthedRequest, res) => {

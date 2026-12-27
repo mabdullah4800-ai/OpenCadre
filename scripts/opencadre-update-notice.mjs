@@ -83,12 +83,15 @@ function hashInstalled(local) {
   return { integrity, helpers };
 }
 
+/** Whether this computer opted out of update notices. Sent with a digest request, so the hub does not raise one either. */
+export const updatesOff = ({ home = process.env.OPENCADRE_HOOK_HOME || homedir(), env = process.env } = {}) => readUpdatePolicy({ home, env }).policy === "off";
+
 /** The advisory update notice, or "" when there is nothing to say.
  *
  * POLICY FIRST (PR-E1): this computer's update policy (opencadre-update-check.mjs) is read before anything else. Under
  * `off` it returns "" with no network read and no write of any kind. `home` names the home holding .opencadre, as the
  * rest of OpenCadre does (OPENCADRE_HOOK_HOME, else the OS home). */
-export async function connectorUpdateNotice({ base, stateDir, entryUrl = import.meta.url, now = Date.now(), fetcher = fetch, home = process.env.OPENCADRE_HOOK_HOME || homedir(), env = process.env, told = false } = {}) {
+export async function connectorUpdateNotice({ base, stateDir, entryUrl = import.meta.url, now = Date.now(), fetcher = fetch, home = process.env.OPENCADRE_HOOK_HOME || homedir(), env = process.env } = {}) {
   if (readUpdatePolicy({ home, env }).policy === "off") return "";
   const checkedHub = manifestHub(base);
   if (!checkedHub.ok || !stateDir) return "";
@@ -141,13 +144,13 @@ export async function connectorUpdateNotice({ base, stateDir, entryUrl = import.
           const current = `hub package ${stamp}${read.build ? `, build ${read.build.inputsDigest.slice(0, 12)}` : ""}`;
           const command = `npx -y ${hub}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`;
           // The reader is an agent, and only its user can restart a tool or accept a changed hook: so it is told to pass
-          // this on. Kept short, because a chat re-sends it on every later step. `told`: the hub's own item said it already.
+          // this on. Kept short, because a chat re-sends it on every later step.
           if (integrity === "modified-or-missing") {
             notice = `OpenCadre connector files on this computer do not match their install record: running bundle ${local.id} (some files differ from its install record or are missing); ${current}. This is not an optional update notice: tell your user once, and run doctor first, which names each file. `
-              + `Upgrade command: ${command}\nThey then save work and restart their AI tools. Never approve a Trust prompt for them.`;
-          } else if (!told) {
+              + `Upgrade command: ${command}\nRun it only if they say yes, after they save work and close their other AI tools; then they restart this one. Never approve a Trust prompt for them.`;
+          } else {
             notice = `OpenCadre connector update available (optional). At the end of your next reply, tell your user once and offer to run it: ${command}\n`
-              + "Run it only if they say yes; they then save work and restart their AI tools. Never approve a Trust prompt for them.";
+              + "Run it only if they say yes, after they save work and close their other AI tools; then they restart this one. Never approve a Trust prompt for them.";
           }
           state.announcedStamp = stamp;
           state.announcedAt = now;

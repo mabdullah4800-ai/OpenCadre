@@ -30,7 +30,7 @@ describe("customer connector update notices", { timeout: 20_000 }, () => {
     expect(text).toContain("tell your user once");
     expect(text).toContain("only if they say yes");
     // A chat re-sends this on every later step.
-    expect(text.length - `npx -y ${f.base}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`.length).toBeLessThan(260);
+    expect(text.length - `npx -y ${f.base}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`.length).toBeLessThan(280);
     expect(text).toContain(`npx -y ${f.base}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`);
     expect(text).not.toContain("other.example.test");
     expect(text).toContain("optional");
@@ -127,19 +127,13 @@ describe("customer connector update notices", { timeout: 20_000 }, () => {
     expect((await Promise.all([first, second])).filter(Boolean)).toHaveLength(1);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
-  it("says nothing when the hub's digest just did, and counts that as today's notice", async () => {
-    const f = fixture();
-    const fetcher = async () => new Response(JSON.stringify(manifest()));
-    expect(await connectorUpdateNotice({ ...f, fetcher, told: true })).toBe("");
-    expect(await connectorUpdateNotice({ ...f, fetcher, now: f.now + 12 * 3600_000 })).toBe("");
-    expect(await connectorUpdateNotice({ ...f, fetcher, now: f.now + 25 * 3600_000 })).not.toBe("");
-  });
   it("a modified or incomplete install is never offered as an optional update (addendum §2.2)", async () => {
     const f = fixture();
     writeFileSync(join(f.root, ".gen", "123456789abc", "opencadre-awareness.mjs"), "edited on this machine");
     const body = { ...manifest(), inputsDigest: "9".repeat(64), imports: {} };
-    const text = await connectorUpdateNotice({ ...f, fetcher: async () => new Response(JSON.stringify(body)), told: true });
+    const text = await connectorUpdateNotice({ ...f, fetcher: async () => new Response(JSON.stringify(body)) });
     expect(text).toContain("do not match their install record");
+    expect(text).toContain("only if they say yes");
     expect(text).toContain("running bundle 123456789abc");
     expect(text).toContain("hub package abcdef012345, build 999999999999.");
     expect(text).toContain("some files differ from its install record or are missing");

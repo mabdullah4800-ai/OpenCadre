@@ -12,6 +12,7 @@ let server: http.Server;
 let base: string;
 let credentialSeenOnManifest = false;
 let manifestReads = 0;
+let deviceCalls: Array<{ path: string; updates: unknown }> = [];
 const stamp = "abcdef012345";
 beforeAll(async () => {
   server = http.createServer((req, res) => {
@@ -20,6 +21,10 @@ beforeAll(async () => {
       credentialSeenOnManifest ||= Boolean(req.headers.authorization);
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ tarball: { stamp, sha256: stamp + "a".repeat(52), bytes: 4096, url: `${base}/cli/${stamp}/opencadre-cli.tgz` }, command: `npx -y ${base}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`, helpers: { "opencadre-awareness.mjs": "f".repeat(64) } }));
+    } else if (String(req.headers.authorization).startsWith("Bearer dev_")) {
+      deviceCalls.push({ path: req.url!.split("?")[0], updates: req.headers["x-opencadre-updates"] });
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(req.url === "/v1/me" ? { agentName: "Fixture", orgName: "Fixture" } : req.url!.startsWith("/v1/awareness") ? { text: "from the hub", items: [{ type: "connector.notice" }], maxSeq: 1 } : {}));
     } else {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: "fixture: no identity" }));
@@ -43,10 +48,10 @@ function installFixture() {
   writeFileSync(join(dir, ".generation.json"), JSON.stringify({ id: "123456789abc", helpers }));
   return { root, dir };
 }
-function run(event: string, f: ReturnType<typeof installFixture>) {
+function run(event: string, f: ReturnType<typeof installFixture>, env: Record<string, string> = {}) {
   return new Promise<string>((resolve, reject) => {
     const child = spawn(process.execPath, [join(f.dir, "opencadre-awareness.mjs"), "--client", "claude-code"], {
-      env: { ...process.env, CLAUDE_CODE_SESSION_ID: "", OPENCADRE_URL: base, OPENCADRE_KEY: "fixture-only", OPENCADRE_HOOK_HOME: f.root, OPENCADRE_AWARENESS_STATE_DIR: join(f.root, "state") },
+      env: { ...process.env, CLAUDE_CODE_SESSION_ID: "", OPENCADRE_URL: base, OPENCADRE_KEY: "fixture-only", OPENCADRE_HOOK_HOME: f.root, OPENCADRE_AWARENESS_STATE_DIR: join(f.root, "state"), ...env },
     });
     let out = "";
     let err = "";
@@ -86,6 +91,22 @@ describe("installed awareness announces upgrades without working identity", { ti
     const g = installFixture();
     await run("SessionStart", g);
     expect(manifestReads).toBe(before + 1);
+  });
+  it.each(["notify", "off"])("on a connected computer the hub is the only teller: the build is reported first, and the policy (%s) goes with the digest", async (policy) => {
+    const f = installFixture();
+    mkdirSync(join(f.root, ".opencadre"), { recursive: true });
+    writeFileSync(join(f.root, ".opencadre", "credentials.json"), JSON.stringify({ computer: { hub: base, credential: `dev_${"0".repeat(48)}`, deviceId: "d" } }));
+    writeFileSync(join(f.root, ".opencadre", "update-policy.json"), JSON.stringify({ schema: 1, policy, setAt: "2026-10-01T00:00:00.000Z" }));
+    const before = manifestReads;
+    deviceCalls = [];
+    const text = JSON.parse(await run("SessionStart", f, { OPENCADRE_URL: "", OPENCADRE_KEY: "", CLAUDE_CODE_SESSION_ID: "notice-fixture" })).hookSpecificOutput.additionalContext;
+    expect(text).toContain("from the hub");
+    expect(text).not.toContain("connector update available");
+    expect(manifestReads, "no second check of its own").toBe(before);
+    const paths = deviceCalls.map((c) => c.path);
+    expect(paths.indexOf("/v1/devices/connector-build")).toBeGreaterThanOrEqual(0);
+    expect(paths.indexOf("/v1/devices/connector-build")).toBeLessThan(paths.indexOf("/v1/awareness"));
+    expect(deviceCalls.find((c) => c.path === "/v1/awareness")!.updates).toBe(policy === "off" ? "off" : undefined);
   });
   it("does not generate a stop continuation for an update", async () => {
     const before = manifestReads;

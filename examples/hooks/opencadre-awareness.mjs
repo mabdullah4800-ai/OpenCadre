@@ -334,7 +334,7 @@ const retryText = (retry) => retry.kind === "capacity"
 
 async function get(path) {
   const res = await fetch(`${base}${path}`, {
-    headers: { authorization: `Bearer ${key}`, ...headers },
+    headers: { authorization: `Bearer ${key}`, ...headers, ...updates },
     signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) {
@@ -390,17 +390,30 @@ const advisory = () => (advisoryLoad ??= import("../../scripts/opencadre-update-
   process.stderr.write(`opencadre-awareness: the update notice could not load (${err?.code ?? err?.name ?? "error"}); identity is unaffected.\n`);
   return null;
 }));
-const updateText = async (told = false) => {
+const reportBuild = async (mod) => {
+  if (source === "device") await Promise.resolve().then(() => mod?.reportConnectorBuild({ base, credential: key, client, stateDir, entryUrl: import.meta.url })).catch(() => null);
+};
+const updateText = async () => {
   const mod = await advisory();
   if (!mod) return "";
   const [text] = await Promise.all([
-    Promise.resolve().then(() => mod.connectorUpdateNotice({ base, stateDir, entryUrl: import.meta.url, told })).catch(() => ""),
-    source === "device" ? Promise.resolve().then(() => mod.reportConnectorBuild({ base, credential: key, client, stateDir, entryUrl: import.meta.url })).catch(() => null) : null,
+    Promise.resolve().then(() => mod.connectorUpdateNotice({ base, stateDir, entryUrl: import.meta.url })).catch(() => ""),
+    reportBuild(mod),
   ]);
   return typeof text === "string" ? text : "";
 };
-/** The hub's digest carries the same notice (src/connector-digest.ts); a chat that has it is not told twice. */
-const withUpdate = async (text) => [text, await updateText(text?.includes("OpenCadre connector update available (optional)"))].filter(Boolean).join("\n\n");
+const withUpdate = async (text) => [text, await updateText()].filter(Boolean).join("\n\n");
+/** A digest, and who tells the user about an update: the hub, inside the digest, for a connected computer
+ * (src/connector-digest.ts), or this hook for a named agent, which the hub cannot tie to one. Never both. The build is
+ * reported first, so the hub judges what is installed now; `updates` is this computer's opt-out, sent with the request. */
+let updates = {};
+const withDigest = async (read) => {
+  if (source !== "device") return withUpdate(await read());
+  const mod = await advisory();
+  await reportBuild(mod);
+  try { if (mod?.updatesOff()) updates = { "x-opencadre-updates": "off" }; } catch { /* unreadable policy: the default */ }
+  return read();
+};
 
 const identityText = async (me) =>
   [`You are ${me.agentName} in the OpenCadre fleet "${me.orgName}".`, protocolFor(client), await goalText(), await digestText({ board: true })].filter(Boolean).join("\n\n");
@@ -498,7 +511,7 @@ if (event === "SessionStart") {
     if (err.noSession) { const update = await updateText(); if (update) inject(event, update); silent(); }
     await refuseIdentity(err);
   }
-  const text = await withUpdate(await identityText(me));
+  const text = await withDigest(() => identityText(me));
   writeIdentityRetry({});
   markAnnounced();
   inject(event, text);
@@ -507,7 +520,7 @@ if (event === "SessionStart") {
 if (event === introEvent && ((source === "device" && !announced()) || pendingIdentity?.kind === "throttle")) {
   try {
     const me = await get("/v1/me");
-    const text = await withUpdate(await identityText(me));
+    const text = await withDigest(() => identityText(me));
     writeIdentityRetry({});
     markAnnounced();
     inject(event, text);
@@ -575,7 +588,7 @@ if (event === "PostToolUse") {
   writeThrottle({ lastCheck: Date.now() });
 }
 
-const digest = await withUpdate(await digestText());
+const digest = await withDigest(() => digestText());
 if (digest) inject(event, digest);
 }
 

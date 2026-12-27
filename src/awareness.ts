@@ -137,7 +137,7 @@ function render(after: number, items: AwarenessItem[], background: AwarenessDige
 const messageHandled = db.prepare(`SELECT 1 FROM messages WHERE id = ? AND org_id = ?
   AND ((kind = 'question' AND awaiting_reply = 0) OR (kind <> 'question' AND read_at IS NOT NULL))`);
 
-export function getAwareness(orgId: string, agentId: string, options: { since?: number; board?: boolean; shown?: string[] } = {}): AwarenessDigest {
+export function getAwareness(orgId: string, agentId: string, options: { since?: number; board?: boolean; shown?: string[]; updatesOff?: boolean } = {}): AwarenessDigest {
   sweepTimeline(orgId);
   const agent = db.prepare(`SELECT editing_files, awareness_cursor, project FROM agents WHERE id = ? AND org_id = ?`)
     .get(agentId, orgId) as { editing_files: string | null; awareness_cursor: number | null; project: string | null } | undefined;
@@ -158,7 +158,7 @@ export function getAwareness(orgId: string, agentId: string, options: { since?: 
   // A checkpoint read (no `since`) may carry this session's connector item; a re-read with `since` never emits one.
   // Advisory only: a failure here must never cost the caller its digest.
   if (options.since === undefined) {
-    try { maybeEmitConnectorItem(orgId, agentId); } catch { /* the digest stands without it */ }
+    try { maybeEmitConnectorItem(orgId, agentId, Date.now(), options.updatesOff); } catch { /* the digest stands without it */ }
   }
   // Scanned with the agent's project scope (src/scope.ts): the digest never summarizes another project's board.
   const fresh = listEvents(orgId, { after, limit: SCAN_LIMIT, viewer: agentId });

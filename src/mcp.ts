@@ -684,7 +684,7 @@ function buildMcpServer(authed: AuthedAgent, req: IncomingMessage): McpServer {
       inputSchema: { since: z.number().optional() },
     },
     async ({ since }) => {
-      const digest = getAwareness(authed.orgId, authed.agentId, { since, board: true });
+      const digest = getAwareness(authed.orgId, authed.agentId, { since, board: true, updatesOff: req.headers["x-opencadre-updates"] === "off" });
       // The caller's own name first: the proxy tells a new chat to call this to learn it, and a rename changes it.
       // The caller's own slice of the work board follows the digest (src/task-board.ts), when it has anything on it.
       return textResult(`You are ${self.name}.

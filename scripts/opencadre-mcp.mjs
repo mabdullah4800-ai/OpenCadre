@@ -491,6 +491,8 @@ function toolListHeader() {
   return {};
 }
 const TOOL_LIST = toolListHeader();
+/** This computer's opt-out from update notices, read when a chat starts (`opencadre update --policy off`). */
+let updates = {};
 
 /** The client's own initialize request, kept so the hub session can be re-created after a hub restart. */
 let initializeBody;
@@ -516,6 +518,7 @@ async function openSession(sessionHeaders, why) {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
         ...TOOL_LIST,
+        ...updates,
         ...sessionHeaders,
         ...(opened ? { "mcp-session-id": opened } : {}),
         ...(protocolVersion ? { "mcp-protocol-version": protocolVersion } : {}),
@@ -612,7 +615,10 @@ function reportBuildAtCheckpoint() {
 }
 async function forward(body, channel = null, retried = false) {
   if (body?.method === "initialize" || body?.method === "tools/call") reportBuildAtCheckpoint();
-  if (!Array.isArray(body) && body?.method === "initialize") initializeBody = body;
+  if (!Array.isArray(body) && body?.method === "initialize") {
+    initializeBody = body;
+    try { if ((await advisory())?.updatesOff()) updates = { "x-opencadre-updates": "off" }; } catch { /* unreadable policy: the default */ }
+  }
   let seatless = false;
   if (!channel && deferProcessSeat && !mcpSessionId) {
     if (hasToolCall(body)) {
@@ -642,6 +648,7 @@ async function forward(body, channel = null, retried = false) {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
         ...TOOL_LIST,
+        ...updates,
         ...requestHeaders,
         ...(requestSession ? { "mcp-session-id": requestSession } : {}),
         ...(protocolVersion ? { "mcp-protocol-version": protocolVersion } : {}),
