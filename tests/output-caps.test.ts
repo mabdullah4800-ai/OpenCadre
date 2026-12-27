@@ -48,7 +48,7 @@ afterAll(async () => {
 
 async function connect(apiKey: string) {
   const client = new Client({ name: "output-caps-test", version: "0.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { authorization: `Bearer ${apiKey}` } } }));
+  await client.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { authorization: `Bearer ${apiKey}`, "x-opencadre-tools": "full" } } }));
   return client;
 }
 

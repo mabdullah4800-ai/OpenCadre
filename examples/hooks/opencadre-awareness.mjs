@@ -58,7 +58,7 @@ const WAKE_SCRIPT = fileURLToPath(new URL("../../scripts/opencadre-wake.mjs", im
 const PROTOCOL = `Fleet protocol:
 - If that is not the agent you expect, stop fleet calls and tell the operator. Work only in your own working directory/worktree.
 - Each step re-sends your whole chat: batch tool calls.
-- Call get_active_agents, then set_status (task, files) now and on each task change.
+- Call set_status (task, files) now and on each task change, in the same step as other work. get_active_agents: only when you need someone.
 - Reply on-thread only if the sender needs an answer, a decision or a result; never just to acknowledge. New topic: send_message. Routine: priority:"low".
 - Never put a key (agt_/org_/dev_, even partially) in any message, status, file, PR or commit; keys live only in client config.
 - Act on mail and tasks the moment they arrive; never wait for a human to say continue.

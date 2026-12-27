@@ -127,7 +127,7 @@ describe("list_approvals hides notify-only records by default (cf34b4c2)", () =>
   it("declares includeNoted in the tool's schema and description, so an agent can find it", async () => {
     const { orgId } = createOrganization("Noted MCP Schema Org");
     const client = new Client({ name: "approvals-noted-test", version: "0.0.0" });
-    await client.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { authorization: `Bearer ${registerAgent(orgId, "R").apiKey}` } } }));
+    await client.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { authorization: `Bearer ${registerAgent(orgId, "R").apiKey}`, "x-opencadre-tools": "full" } } }));
     try {
       const tool = (await client.listTools()).tools.find((t) => t.name === "list_approvals")!;
       expect(Object.keys((tool.inputSchema as { properties: Record<string, unknown> }).properties)).toContain("includeNoted");

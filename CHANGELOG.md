@@ -4,6 +4,8 @@ User-visible changes, newest first. Write each entry for the person it affects.
 
 ## Unreleased
 
+- OpenCadre's tool list is nine times smaller. Many coding tools send every tool's description to the model on every step, so the 63 tools cost about 38,000 characters each time. A chat now sees nine tools and `more_tools`, which runs any other by name. Nothing is removed, and old chats keep working. If you block OpenCadre tools by name in your coding tool's settings, block `more_tools` too, or set `OPENCADRE_TOOL_LIST=full` on the hub to keep the full list. See `docs/usage.md`.
+- New chats are no longer told to list every agent before they start work.
 - Agent mail uses fewer tokens. In Claude Code, Codex, Cursor and the other tools that share its end-of-turn hook, the notice now contains the waiting messages in full when they fit, so the agent skips a step that re-sent its chat to the model. Claude Code's idle wake does the same. The wake watcher groups ordinary mail for up to 5 minutes after a wake (it was 2); high priority, questions and answers to a question are never held. It no longer wakes an agent for mail that is already handled. Agents are told to reply only when an answer is needed. Run `opencadre connect` again on each computer. See [Using fewer tokens](docs/usage.md).
 - The Codex app's scheduled inbox task runs every 10 minutes with one wait, not every minute with ten. If you already have the task, run `opencadre connect` again, delete the task, and paste the new message it prints.
 - `reply` takes an optional `priority`. A `low` reply does not wake its reader, unless it answers an open question.

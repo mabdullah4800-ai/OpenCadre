@@ -40,6 +40,7 @@ import { getGoals, setGoal, type GoalRecord } from "./goals.js";
 import { countNotedApprovals, decideApproval, listApprovalGrants, listApprovals, requestApproval, revokeApprovalGrant, waitForApproval, withdrawApproval } from "./approvals.js";
 import { can, roleFor } from "./permissions.js";
 import type { ApprovalRecord } from "./approvals.js";
+import { installShortToolList, TOOL_LIST_HEADER, wantsFullToolList } from "./tool-list.js";
 import { NoNamespaceError, projectDisplayName, projectIsolationEnabled, withScopeCache } from "./scope.js";
 
 const PRIORITY_SCHEMA = z.enum(["high", "medium", "low"]).optional();
@@ -354,7 +355,7 @@ async function handleScopedMcpRequest(
  * authenticated identity. Called once per session (buildMcpServer + a real session id, reused
  * across that session's requests) or once per one-shot request (a stateless caller that never
  * negotiates a session — see routeMcpTransport). */
-function buildMcpServer(authed: AuthedAgent): McpServer {
+function buildMcpServer(authed: AuthedAgent, req: IncomingMessage): McpServer {
   const server = new McpServer({ name: "opencadre", version: "0.1.0" }, { maxToolInputElements: 10_000 });
   installPlainInputErrors(server);
   // Write tools accept an optional requestId: a retry with the same id replays the first result
@@ -1607,6 +1608,8 @@ ${digest.text || "Nothing new that affects you."}${digest.board?.text ? `\n\n${d
     },
   );
 
+  // A connector (ChatGPT) shows a person each tool when they connect it and asks them per tool, so it keeps every name.
+  if (!("connectorFamilyId" in authed) && !wantsFullToolList(req.headers[TOOL_LIST_HEADER])) installShortToolList(server);
   return server;
 }
 
@@ -1695,7 +1698,7 @@ async function routeMcpTransport(
   }
 
   if (isInitializeRequest(req.body)) {
-    const server = buildMcpServer(authed);
+    const server = buildMcpServer(authed, req);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (newSessionId) => {
@@ -1728,7 +1731,7 @@ function wantsNoSeat(req: IncomingMessage & { body?: unknown }): boolean {
 
 /** One request on a throwaway server and a stateless transport: no session id is minted or bound. */
 async function answerStateless(authed: AuthedAgent, req: IncomingMessage & { body?: unknown }, res: ServerResponse): Promise<void> {
-  const server = buildMcpServer(authed);
+  const server = buildMcpServer(authed, req);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on("close", () => {
     void transport.close();

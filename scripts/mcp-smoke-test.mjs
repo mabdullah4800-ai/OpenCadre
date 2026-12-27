@@ -47,13 +47,14 @@ export function deriveRestBaseUrl(mcpUrl) {
   return mcpUrl.replace(/\/mcp\/?$/, "");
 }
 
-export async function mcpRequest(mcpUrl, apiKey, method, params = {}, fetchImpl = fetch) {
+export async function mcpRequest(mcpUrl, apiKey, method, params = {}, fetchImpl = fetch, extraHeaders = {}) {
   const res = await fetchImpl(mcpUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
+      ...extraHeaders,
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });

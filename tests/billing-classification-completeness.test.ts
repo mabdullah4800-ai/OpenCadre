@@ -93,7 +93,7 @@ const verdict = (orgId: string, verb: string, role?: string) =>
 async function registeredMcpTools(key: string): Promise<string[]> {
   const client = new Client({ name: "classification", version: "0.0.0" });
   await client.connect(
-    new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { authorization: `Bearer ${key}` } } }),
+    new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { authorization: `Bearer ${key}`, "x-opencadre-tools": "full" } } }),
   );
   const names = (await client.listTools()).tools.map((t) => t.name);
   await client.close();
