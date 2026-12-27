@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { chatSeat, HOST_SESSION_HEADER, idleSession, isBillingReadOnly, isProjectNotEnabled, isStopping, mailSeat, NO_SESSION_ERROR, noteMailShown, noteTurn, projectIdentity, readDeviceCredential, readMailShown, RESOLVE_ONLY_HEADER, resolveHub, resolveNamedAgent, scopedSessionId, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
+import { chatSeat, HOST_SESSION_HEADER, isIdle, isBillingReadOnly, isProjectNotEnabled, isStopping, mailSeat, NO_SESSION_ERROR, noteMailShown, noteTurn, projectIdentity, readDeviceCredential, readMailShown, RESOLVE_ONLY_HEADER, resolveHub, resolveNamedAgent, scopedSessionId, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
 import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "./pure-ack.mjs";
 import { foreignHost, silenceFor } from "./opencadre-hook-dialect.mjs";
 
@@ -753,13 +753,12 @@ function deliverWake(waking, urgent, unread) {
       }
     }
     // Noted before the text is sent: mail told to the chat but not noted would only be shown twice, never lost.
-    // The session this wake reaches: usually the one that started this watcher, another after /clear.
-    const target = canShow ? idleSession(shownDir, turnSeat(), shownSession) : null;
-    if (target && unread) {
+    const idle = canShow && isIdle(shownDir, turnSeat(), shownSession);
+    if (idle && unread) {
       full = mailInFull(unread);
-      if (full && !noteMailShown(shownDir, shownSeat(), target, { shown: unread.map((m) => m.id) })) full = null;
+      if (full && !noteMailShown(shownDir, shownSeat(), shownSession, { shown: unread.map((m) => m.id) })) full = null;
     }
-    if (target) noteTurn(shownDir, turnSeat(), target, "running"); // this wake starts one
+    if (idle) noteTurn(shownDir, turnSeat(), shownSession, "running"); // this wake starts one
     recordWake(waking.length, urgent);
   });
   if (outcome === "deferred") return "deferred";

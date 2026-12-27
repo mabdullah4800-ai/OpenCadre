@@ -6,7 +6,7 @@ import path from "node:path";
 import { app } from "../src/rest.js";
 import { getAwareness } from "../src/awareness.js";
 import { askClarification, createOrganization, getMessages, registerAgent, reply, sendMessage } from "../src/service.js";
-import { chatSeat, idleSession, isStopping, mailSeat, noteMailShown, noteTurn, readMailShown } from "../scripts/opencadre-config.mjs";
+import { chatSeat, isIdle, isStopping, mailSeat, noteMailShown, noteTurn, readMailShown } from "../scripts/opencadre-config.mjs";
 import { mailInFull, needsAgent } from "../scripts/pure-ack.mjs";
 import { SPAWN_TEST_TIMEOUT_MS, waitFor } from "./helpers/spawn.js";
 import { tmpDir } from "./helpers/tmp.js";
@@ -178,24 +178,24 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
   it("a wake that lands in a running turn is a preview, and that turn's end marks nothing read", async () => {
     const s = setup("Full Busy Org");
     await hook(s.env, "UserPromptSubmit", { prompt: "go" });
-    expect(idleSession(s.state, s.seat, SESSION)).toBeNull();
+    expect(isIdle(s.state, s.seat, SESSION)).toBe(false);
     await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
     expect((await watch(s.env).done).err).toContain("Read them with get_messages");
     await stop(s.env, true);
     expect(unread(s)).toEqual(["prod is down"]);
-    expect(idleSession(s.state, s.seat, SESSION)).toBe(SESSION);
+    expect(isIdle(s.state, s.seat, SESSION)).toBe(true);
   });
 
   it("a Stop hook that was killed does not block the watcher for good", () => {
     const s = setup("Full Killed Org");
     noteTurn(s.state, s.seat, SESSION, "stopping");
     expect(isStopping(s.state, s.seat)).toBe(true);
-    expect(idleSession(s.state, s.seat, SESSION)).toBeNull();
+    expect(isIdle(s.state, s.seat, SESSION)).toBe(false);
     const now = Date.now;
     Date.now = () => now() + 13_000;
     try {
       expect(isStopping(s.state, s.seat)).toBe(false);
-      expect(idleSession(s.state, s.seat, SESSION)).toBe(SESSION);
+      expect(isIdle(s.state, s.seat, SESSION)).toBe(true);
     } finally { Date.now = now; }
   });
 
@@ -228,7 +228,7 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     expect(unread(s)).toEqual([]);
   });
 
-  it("after /clear the old watcher still knows whether the chat is in a turn, and shares the shown list", async () => {
+  it("after /clear the old watcher still sends only a preview, and the new session's watcher the whole mail", async () => {
     const s = setup("Full Clear Org");
     const watcher = watch(s.env); // started by the chat's old session
     await sleep(1000);
@@ -238,7 +238,7 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
     expect((await watcher.done).err).toContain("Read them with get_messages");
     await hook(s.env, "Stop", { ...fresh, stop_hook_active: true }); // the turn ends
-    const next = watch(s.env); // still the old session's
+    const next = watch(s.env, { ...fresh, hook_event_name: "Stop", stop_hook_active: true });
     await sendMessage(s.orgId, s.peer, "Reader", "still down", "high");
     expect((await next.done).err).toContain("  > still down");
     expect((await hook(s.env, "Stop", { ...fresh, stop_hook_active: false })).out).toBe("");
@@ -257,10 +257,11 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     await stop(s.env, true);
     expect(unread(s)).toHaveLength(1);
 
-    // It starts and ends right after this chat was shown mail: it is not shown that mail, and doesn't mark it read or unshown.
+    // It starts and ends right after this chat was shown mail. It sees the mail too (nothing proves yet that this chat
+    // will act on it), but this chat's own list stays as it was.
     expect((await stop(s.env)).out).toContain("  > prod is down");
     await hook(s.env, "SessionStart", { ...helper, source: "startup" });
-    expect((await hook(s.env, "Stop", helper)).out).toBe("");
+    expect((await hook(s.env, "Stop", helper)).out).toContain("prod is down");
     expect(unread(s)).toHaveLength(1);
     await hook(s.env, "PostToolUse");
     expect(unread(s)).toEqual([]);
@@ -272,8 +273,6 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
       const s = setup(`Full Dead Helper Org ${how}`);
       await sendMessage(s.orgId, s.peer, "Reader", "please rebase");
       expect((await hook(s.env, "Stop", { session_id: "helper" })).out).toContain("  > please rebase"); // and it dies here
-      noteTurn(s.state, s.seat, "helper", "idle");
-      expect((await stop(s.env)).out).toBe("");
       const watcher = watch(s.env);
       await sleep(4000);
       expect(watcher.child.exitCode).toBeNull(); // it may still act
@@ -292,30 +291,38 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     }
   });
 
-  it("after /clear with a second chat on the key, a wake is a preview: it can't tell which chat it reaches", async () => {
+  it("a /clear in a second chat on the key: this chat's wake is a preview, and the other chat still hears of the mail", async () => {
     const s = setup("Full Two Chats Org");
-    await hook(s.env, "SessionStart", { session_id: "chat-2", source: "clear" });
-    expect(idleSession(s.state, s.seat, SESSION)).toBe("chat-2");
-    await hook(s.env, "UserPromptSubmit", { session_id: "other", prompt: "go" });
+    const other = { session_id: "other-2" };
     await hook(s.env, "Stop", { session_id: "other" });
+    const watcher = watch(s.env);
+    await hook(s.env, "SessionStart", { ...other, source: "clear" });
     await sendMessage(s.orgId, s.peer, "Reader", "please rebase");
-    expect((await watch(s.env).done).err).toContain("Read them with get_messages");
-    await hook(s.env, "PostToolUse", { session_id: "other" });
+    expect((await watcher.done).err).toContain("Read them with get_messages"); // and this chat is closed here
+    expect((await hook(s.env, "UserPromptSubmit", { ...other, prompt: "hi" })).out).toContain("Sender sent you a message");
+    await hook(s.env, "PostToolUse", other);
     expect(unread(s)).toHaveLength(1);
+    expect((await hook(s.env, "Stop", other)).out).toContain("please rebase");
+  });
+
+  it("a chat that is closed after it was shown mail: the next chat's turn end shows it, without waiting", async () => {
+    const s = setup("Full Closed Org");
+    await sendMessage(s.orgId, s.peer, "Reader", "please rebase");
+    expect((await stop(s.env)).out).toContain("  > please rebase"); // closed here
+    const next = { session_id: "next" };
+    await hook(s.env, "SessionStart", { ...next, source: "startup" });
+    expect((await hook(s.env, "Stop", next)).out).toContain("  > please rebase");
   });
 
   it("mail shown to a chat that then vanished is offered to the seat's next chat", () => {
     const s = setup("Full Vanished Org");
     noteMailShown(s.state, s.mail, "gone", { shown: ["m1"] });
-    noteTurn(s.state, s.seat, "gone", "running");
     expect(readMailShown(s.state, s.mail, SESSION).elsewhere.has("m1")).toBe(true);
-    expect(idleSession(s.state, s.seat, SESSION)).toBeNull();
     const now = Date.now;
     Date.now = () => now() + 61 * 60_000;
     try {
       expect(readMailShown(s.state, s.mail, SESSION).elsewhere.has("m1")).toBe(false);
       expect(readMailShown(s.state, s.mail, SESSION).settled.has("m1")).toBe(false);
-      expect(idleSession(s.state, s.seat, SESSION)).toBe(SESSION);
     } finally { Date.now = now; }
   });
 

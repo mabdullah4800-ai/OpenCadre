@@ -524,13 +524,10 @@ if (event === "Stop") {
   if (continuedStop) silent();
   try {
     const { messages } = await get("/v1/messages?peek=true");
-    const { settled, elsewhere } = readMailShown(stateDir, mailKey, sessionId);
+    const { settled } = readMailShown(stateDir, mailKey, sessionId);
     const unread = (Array.isArray(messages) ? messages : []).filter((m) => !settled.has(m.id));
     const real = unread.filter(needsAgent);
     if (real.length === 0) silent();
-    // All of it was just shown to another chat of this seat (a `claude -p` helper's parent, say): leave it to that chat. The
-    // wake watcher keeps it and wakes this one if that chat never acts. Only Claude Code has that watcher.
-    if ([client].flat().includes("claude-code") && real.every((m) => elsewhere.has(m.id))) silent();
     // A harness with no stop_hook_active (Goose) would be stopped again for the same mail at every turn end, up to its
     // cap: remember what this session was already stopped for, and stop again only for mail it has not been told of.
     if (dialectFor(client).stopGuard) {

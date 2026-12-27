@@ -1659,7 +1659,7 @@ const isRecent = (at, ms) => Date.now() - at < ms;
 
 /** `pending`: shown to this session, not proven. `settled`: that, and all mail marked read: never shown to it again.
  * `elsewhere`: shown to another chat of the seat in the last 10 minutes and not proven. That chat's first tool call settles
- * it, or the chat is gone and the mail is still owed to someone: wait, never drop it. `justMarked`: marked read in the last
+ * it, or the chat is gone and the mail is still owed to someone: the wake watcher waits, and nothing ever drops it. `justMarked`: marked read in the last
  * 15 minutes. */
 export function readMailShown(dir, seat, session) {
   const notes = readNotes(dir, "mail-shown", seat);
@@ -1708,26 +1708,20 @@ const STOPPING_MAX_MS = 12_000; // longer than the hook's own 10 s limit: after 
 const turnState = ({ state, at }) => (state === "stopping" ? (isRecent(at, STOPPING_MAX_MS) ? state : "idle")
   : state === "running" && !isRecent(at, RUNNING_MAX_MS) ? "gone" : state ?? "unknown");
 export const isStopping = (dir, seat) => readNotes(dir, "turn", seat).some((n) => turnState(n) === "stopping");
-/** The session a wake would reach, when every chat of the seat is idle: this one, or after /clear the one that followed it,
- * if it is the seat's only chat. Null when a turn is running, or it can't be told: the wake is then a preview. */
-export function idleSession(dir, seat, session) {
-  const notes = readNotes(dir, "turn", seat);
-  const own = notes.find((n) => n.session === session);
-  const live = notes.filter((n) => turnState(n) !== "gone");
-  if (live.some((n) => turnState(n) !== "idle")) return null;
-  if (own) return live.includes(own) ? session : null;
-  return live.length === 1 && live[0].cleared ? live[0].session : null;
-}
+/** Whether THIS session is known to be idle. Never guessed from the seat's other chats: when unsure, the wake is a preview. */
+export const isIdle = (dir, seat, session) => {
+  const own = readNotes(dir, "turn", seat).find((n) => n.session === session);
+  return own !== undefined && turnState(own) === "idle";
+};
 export function noteTurn(dir, seat, session, state) {
-  const cleared = readNotes(dir, "turn", seat).find((n) => n.session === session)?.cleared;
-  try { writeNote(dir, "turn", seat, session, { state, at: Date.now(), cleared }); } catch { /* unknown: the watcher sends a preview */ }
+  try { writeNote(dir, "turn", seat, session, { state, at: Date.now() }); } catch { /* unknown: the watcher sends a preview */ }
 }
-/** /clear: this session takes the place of the seat's idle one. */
+/** /clear ended one of the seat's sessions, and nothing says which: forget the idle ones. A watcher whose session is
+ * forgotten here sends one preview; the next turn end notes the session again. */
 export function noteCleared(dir, seat, session) {
   const folder = seatFolder(dir, "turn", seat);
   for (const note of readNotes(dir, "turn", seat)) {
     if (!note.session || note.session === session || turnState(note) !== "idle") continue;
     try { rmSync(join(folder, `${shortHash(note.session)}.json`)); } catch { /* only an idle note */ }
   }
-  try { writeNote(dir, "turn", seat, session, { state: "idle", at: Date.now(), cleared: true }); } catch { /* as in noteTurn */ }
 }
