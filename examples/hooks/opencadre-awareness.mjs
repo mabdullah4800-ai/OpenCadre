@@ -168,10 +168,10 @@ if (dialectFor(client).output === "cursor" && input.hook_event_name === "stop") 
   // The two hooks may overlap, so give the first a moment. `closing_message` stays unset when it never came.
   for (let tries = 0; tries < 8 && readCursorNote() && input.closing_message === undefined; tries++) await new Promise((r) => setTimeout(r, 100));
 }
-// Auto mode refused one of OpenCadre's tools: this chat then answers with the reply tool only (repliesUnasked).
+// Auto mode refused to let this chat send a message: it then answers with the reply tool only (repliesUnasked).
 if (/^permission_?denied$/i.test(input.hook_event_name ?? input.hookEventName ?? "")) {
   const session = input.session_id ?? input.sessionId;
-  if (typeof client === "string" && session && /opencadre/i.test(input.tool_name ?? input.toolName ?? "opencadre")) try { noteAutoRefused({ client, session }); } catch { /* then the next refusal notes it */ }
+  if (typeof client === "string" && session) try { noteAutoRefused({ client, session, tool: input.tool_name ?? input.toolName }); } catch { /* then the next refusal notes it */ }
   silent();
 }
 // The canonical (Claude Code) name for this harness's event, or null for one we do not handle.
