@@ -133,7 +133,7 @@ export async function sweepEscalations(now: Date): Promise<void> {
     // duplicate-send guard targets (src/service.ts).
     for (const operatorId of operatorIds) {
       const existing = getEscalationThread.get(orgId, recipientId, operatorId) as { thread_id: string } | undefined;
-      const replied = existing ? reply(orgId, SYSTEM_SENDER, existing.thread_id, body, { skipDuplicateCheck: true }) : undefined;
+      const replied = existing ? reply(orgId, SYSTEM_SENDER, existing.thread_id, body, { skipDuplicateCheck: true, priority: "high" }) : undefined;
       if (replied?.ok) continue;
       const sent = await sendMessage(orgId, SYSTEM_SENDER, operatorId, body, "high", null, { skipDuplicateCheck: true });
       if (sent.ok) upsertEscalationThread.run(orgId, recipientId, operatorId, sent.threadId, toSqliteTime(now));

@@ -49,7 +49,7 @@ const PRIORITY_SCHEMA = z.enum(["high", "medium", "low"]).optional();
 // force an agent to narrate its own work -- this is the strongest lever
 // available: put the expectation directly where the model reads tool docs.
 const COORDINATION_NOTE =
-  " Convention: call this when your task or files change, in the same step as other tool calls, not only when asked -- silence is indistinguishable from stalled/crashed in a multi-agent session. Use priority=\"low\" for routine updates so they never interrupt anyone.";
+  " Convention: call this proactively when your task or files change, in the same step as other tool calls, not only when asked -- silence is indistinguishable from stalled/crashed in a multi-agent session. Use priority=\"low\" for routine updates so they never interrupt anyone.";
 
 const IDEMPOTENT_TOOLS = new Set([
   "send_message", "broadcast_message", "reply", "share_file", "record_decision",

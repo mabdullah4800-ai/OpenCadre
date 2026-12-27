@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { HOST_SESSION_HEADER, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, projectIdentity, readDeviceCredential, readMailShown, resolveHub, resolveNamedAgent, RESOLVE_ONLY_HEADER, scopedSessionId, SESSION_HEADER, systemTool, writeMailShown } from "./opencadre-config.mjs";
+import { HOST_SESSION_HEADER, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, noteTurn, projectIdentity, readDeviceCredential, readMailShown, readTurn, resolveHub, resolveNamedAgent, RESOLVE_ONLY_HEADER, scopedSessionId, SESSION_HEADER, systemTool, writeMailShown } from "./opencadre-config.mjs";
 import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "./pure-ack.mjs";
 import { foreignHost, silenceFor } from "./opencadre-hook-dialect.mjs";
 
@@ -723,7 +723,8 @@ function codexLauncher() {
 // runs while the claim is held, and an exit-2 wake is recorded (the cursor moved past this mail) before the claim is
 // released, so a successor can never wake for the same mail. Returns "deferred" when ownership could not be established:
 // nothing was delivered or written, and the caller keeps the mail pending.
-function deliverWake(waking, urgent) {
+// `unread`: everything unread, from the check just before this wake, or null when that check failed.
+function deliverWake(waking, urgent, unread) {
   if (ownerGone) {
     finish(0);
     return "done";
@@ -748,11 +749,12 @@ function deliverWake(waking, urgent) {
       }
     }
     // Noted before the text is sent: mail told to the chat but not noted would only be shown twice, never lost.
-    if (shownSession) {
-      full = mailInFull(waking);
+    if (shownSession && unread && readTurn(shownDir, shownSession) === "idle") {
+      full = mailInFull(unread);
       const shown = full && readMailShown(shownDir, shownSession);
-      if (full && !writeMailShown(shownDir, shownSession, { ...shown, pending: [...shown.pending, ...waking.map((m) => m.id)] })) full = null;
+      if (full && !writeMailShown(shownDir, shownSession, { ...shown, pending: [...shown.pending, ...unread.map((m) => m.id)] })) full = null;
     }
+    if (shownSession) noteTurn(shownDir, shownSession, "running"); // this wake starts one
     recordWake(waking.length, urgent);
   });
   if (outcome === "deferred") return "deferred";
@@ -768,7 +770,7 @@ function deliverWake(waking, urgent) {
   }
   if (!CODEX_QUEUE) {
     const next = REWAKE ? `Read them with get_messages. ${REPLY_RULE}` : `Read them with get_messages, then relaunch this watcher. ${REPLY_RULE}`;
-    if (full) say(`OPENCADRE WAKE: ${waking.length} new message(s). ${fullMailNote()}\n${full}`);
+    if (full) say(`OPENCADRE WAKE: ${unread.length} new message(s). ${fullMailNote()}\n${full}`);
     else {
       say(`OPENCADRE WAKE: ${waking.length} new message(s). ${next}`);
       for (const m of waking) say(`- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
@@ -790,38 +792,44 @@ const pollHeaders = () => ({ authorization: `Bearer ${KEY}`, ...SESSION_HEADERS,
 
 /** The held mail that still needs a wake. Mail can be read, answered or shown by the Stop hook while it is held here, and
  * waking for it costs a whole turn that ends in "nothing new". One unread check just before the wake drops it. If the
- * check fails for any reason, everything wakes: an extra turn, never lost mail. */
+ * check fails for any reason, everything wakes: an extra turn, never lost mail. `unread` is all unread mail this chat has
+ * not been shown, also what alone would not wake it, or null when the check failed. */
 async function stillWaiting(waking) {
   // The awareness Stop hook starts at the same moment and may be writing this very mail into the chat: let it finish.
   const settleMs = 1500 - process.uptime() * 1000;
   if (shownSession && payload.stop_hook_active === false && settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
-  const shown = shownSession ? readMailShown(shownDir, shownSession) : { pending: [], done: [] };
-  const seen = new Set([...shown.pending, ...shown.done]);
-  const left = waking.filter((m) => !seen.has(m.id));
-  if (left.length === 0) return left;
+  while (shownSession && readTurn(shownDir, shownSession) === "stopping") await new Promise((r) => setTimeout(r, 100));
+  // Read on each use: the Stop hook may note mail while the request below is out.
+  const notShown = (list) => {
+    const shown = shownSession ? readMailShown(shownDir, shownSession) : { pending: [], done: [] };
+    const seen = new Set([...shown.pending, ...shown.done]);
+    return list.filter((m) => !seen.has(m.id));
+  };
+  if (notShown(waking).length === 0) return { waking: [], unread: null };
+  const unchecked = () => ({ waking: notShown(waking), unread: null });
   try {
     const res = await fetch(`${BASE}/v1/messages?peek=true`, { headers: pollHeaders(), signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) return left;
+    if (!res.ok) return unchecked();
     const { messages } = await res.json();
-    if (!Array.isArray(messages)) return left;
-    const unread = new Set(messages.map((m) => m.id));
-    return left.filter((m) => unread.has(m.id));
+    if (!Array.isArray(messages)) return unchecked();
+    const ids = new Set(messages.map((m) => m.id));
+    return { waking: notShown(waking).filter((m) => ids.has(m.id)), unread: notShown(messages) };
   } catch {
-    return left;
+    return unchecked();
   }
 }
 
 /** Wakes for what is held: "done" (delivered), "deferred" (kept, try again after the next poll) or "nothing" (all of it
  * was dealt with meanwhile, so the cursor moves past it and the watch goes on). */
 async function wakeForHeld() {
-  const waking = await stillWaiting(held.slice());
+  const { waking, unread } = await stillWaiting(held.slice());
   held.length = 0;
   heldIds.clear();
   if (waking.length === 0) {
     saveCursor();
     return "nothing";
   }
-  if (deliverWake(waking, waking.some(urgentEnough)) === "deferred") {
+  if (deliverWake(waking, waking.some(urgentEnough), unread) === "deferred") {
     holdReal(waking);
     return "deferred";
   }

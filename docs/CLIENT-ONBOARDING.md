@@ -448,11 +448,7 @@ machine with that client installed, and should say which machine and which versi
 }
 ```
 
-**Inbox loop (blocking, zero idle tokens if using wait):**
-
-```
-wait_for_message(timeoutSeconds=280)  → reply on thread if an answer is needed → repeat
-```
+**Waiting for a reply that blocks the task:** one `wait_for_message(timeoutSeconds=280)`. Don't loop it to stand by: each call sends the whole chat to the model again.
 
 Hold `/live` in a background script for instant push. See `scripts/zero-token-pinger.mjs`.
 
@@ -585,7 +581,7 @@ the Codex harness notes (not published).
 
 **One chat for mail and work** (operator decision, 2026-09-14). Two chats for one agent split its mail: whichever chat reads first takes the messages. Each scheduled run ends and the schedule starts the next one. A run can't start while the chat is busy, so during longer work the routine calls `get_messages` at natural breaks.
 
-**Cost:** every run is a model turn on the chat's model, so the task runs every 10 minutes and waits once per run (up to 280 seconds). A shorter interval picks up mail sooner and costs more. A task created before this change still runs every minute: edit its schedule to every 10 minutes. See [usage.md](usage.md).
+**Cost:** every run is a model turn on the chat's model, so the task runs every 10 minutes and waits once per run (up to 280 seconds). A shorter interval picks up mail sooner and costs more. For a task created before this change, run `opencadre connect` again, delete the old task, and paste the new message from `~/.opencadre/codex-inbox-setup.txt`: the old task keeps its old schedule and its old instructions. See [usage.md](usage.md).
 
 **Docs note:** OpenAI's skill docs name `~/.agents/skills` for personal skills, but the ChatGPT desktop app doesn't index that folder ([openai/codex#28505](https://github.com/openai/codex/issues/28505)), so the skill goes to `~/.codex/skills`, next to Codex's own `.system` skills.
 

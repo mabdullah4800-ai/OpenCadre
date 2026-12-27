@@ -97,6 +97,7 @@ describe("sweepEscalations", () => {
       counts.push(notices(orgId).length);
     }
     expect(counts).toEqual([1, 1, 1, 2, 2, 3, 3, 3, 3]);
+    expect(notices(orgId).map((n) => n.priority)).toEqual(["high", "high", "high"]);
     expect(escalations(orgId).map((e) => JSON.parse(e.payload).level)).toEqual([1, 2, 3]);
   });
 

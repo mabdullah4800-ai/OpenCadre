@@ -530,7 +530,7 @@ describe("Stop keeps the agent answering real mail", { timeout: SPAWN_TEST_TIMEO
     expect(typeof ids[0]).toBe("string");
   });
 
-  it("stays silent for low priority and pure acknowledgements, unless a reply is awaited", async () => {
+  it("stays silent for low priority and pure acknowledgements, unless a reply is awaited; then it shows all of them", async () => {
     const { orgId, other, env } = setup("Stop Quiet Org");
     await sendMessage(orgId, other, "Claude-Me", "fyi, nightly build green", "low");
     await sendMessage(orgId, other, "Claude-Me", "thanks");
@@ -538,7 +538,9 @@ describe("Stop keeps the agent answering real mail", { timeout: SPAWN_TEST_TIMEO
 
     void askClarification(orgId, other, "Claude-Me", "thanks", 1);
     await new Promise((r) => setTimeout(r, 50));
-    expect(decision((await runHook({ event: "Stop", env })).out).reason).toContain("You have 1 unread");
+    const { reason } = decision((await runHook({ event: "Stop", env })).out);
+    expect(reason).toContain("You have 3 unread");
+    expect(reason).toContain("awaiting your reply");
   });
 
   it("never loops: silent when this turn was already continued by a Stop hook", async () => {

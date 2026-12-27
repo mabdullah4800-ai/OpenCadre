@@ -44,7 +44,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isAmbiguousSession, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, codexWakeInstalled, readMailShown, resolveHub, scopedSessionId, writeMailShown } from "../../scripts/opencadre-config.mjs";
+import { isAmbiguousSession, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, codexWakeInstalled, noteTurn, readMailShown, readTurn, resolveHub, scopedSessionId, writeMailShown } from "../../scripts/opencadre-config.mjs";
 import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
 import { parseHookInput, contextOutput, dialectFor, followupOutput, foreignHost, hookCwd, hookEvent, hookSessionId, silenceFor } from "../../scripts/opencadre-hook-dialect.mjs";
 import { hostHandoffFor, toolPrefixFor } from "../../scripts/opencadre-clients.mjs";
@@ -102,6 +102,9 @@ const cliArgs = process.argv.slice(2);
 const client = cliArgs.includes("--client") ? cliArgs[cliArgs.indexOf("--client") + 1] : ["codex", "claude-code"];
 
 class CleanExit extends Error {}
+/** Set for Claude Code's Stop: tells the wake watcher, once this hook has answered, whether the turn is over (readTurn). */
+let turnNote = null;
+let keptGoing = false;
 // "No opinion" is an empty stdout for Claude Code and Codex, and `{}` for Cursor (which logs an empty
 // answer as a failed hook run).
 const silent = () => {
@@ -112,6 +115,11 @@ const silent = () => {
 const emit = (text) => {
   process.stdout.write(text);
   throw new CleanExit();
+};
+/** Keeps the turn going. */
+const followUp = (text) => {
+  keptGoing = true;
+  emit(followupOutput(client, text));
 };
 const inject = (event, text) => emit(contextOutput(client, event, text));
 
@@ -209,6 +217,15 @@ if (!sessionId) {
 }
 
 const stateDir = process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir();
+// Claude Code runs tool hooks inside subagents too, under the chat's own session id. A subagent can't act for the chat, and
+// what it is told would count as told to the chat, so it is told nothing.
+if (event === "PostToolUse" && typeof input.agent_id === "string" && input.agent_id) silent();
+if ([client].flat().includes("claude-code")) {
+  if (event === "Stop") {
+    noteTurn(stateDir, sessionId, "stopping");
+    turnNote = (state) => noteTurn(stateDir, sessionId, state);
+  } else if (event === "UserPromptSubmit" || (event === "PostToolUse" && readTurn(stateDir, sessionId) !== "running")) noteTurn(stateDir, sessionId, "running");
+}
 // A stop that a hook already continued is let go, unless mail shown in full still has to be marked read (below).
 if (continuedStop && readMailShown(stateDir, sessionId).pending.length === 0) silent();
 // Past the guard this is always this session's own id -- never a shared "default" that would make two
@@ -381,7 +398,10 @@ const REPEAT_AFTER_MS = 15 * 60_000;
 async function digestText({ board = false } = {}) {
   try {
     // ?board=1 only for identityText: the hub builds the board only when asked, and a prompt or tool check never asks.
-    const digest = await get(board ? "/v1/awareness?board=1" : "/v1/awareness");
+    // Mail already written into this chat is not announced to it again. (An older hub ignores the list.)
+    const shown = readMailShown(stateDir, sessionId);
+    const shownIds = [...shown.done, ...shown.pending].slice(-50).join(",");
+    const digest = await get(board ? "/v1/awareness?board=1" : shownIds ? `/v1/awareness?shown=${encodeURIComponent(shownIds)}` : "/v1/awareness");
     const items = Array.isArray(digest.items) ? digest.items : [];
     // An open item (an unanswered question, an undecided approval) comes back in every digest until it is dealt with.
     // Telling a working chat the same thing at every check costs tokens each time, so a digest with nothing the chat
@@ -390,12 +410,16 @@ async function digestText({ board = false } = {}) {
     if (!board) {
       try { told = JSON.parse(readFileSync(toldEventsFile, "utf8")) ?? {}; } catch { /* nothing told yet */ }
     }
-    const fresh = items.some((i) => !(Date.now() - told[i.seq] < REPEAT_AFTER_MS));
+    // Only the lines that fit were told: the rest ("+N more") stay news until they are printed.
+    const printed = items.filter((i) => String(digest.text ?? "").includes(`] #${i.seq} `));
+    const recent = Object.entries(told).filter(([, at]) => Date.now() - at < REPEAT_AFTER_MS);
+    const known = new Set(recent.map(([seq]) => seq));
+    const fresh = printed.some((i) => !known.has(String(i.seq)));
     const events = fresh && digest.text ? digest.text : "";
     if (events) {
       try {
         mkdirSync(stateDir, { recursive: true });
-        writeFileSync(toldEventsFile, JSON.stringify(Object.fromEntries(items.map((i) => [i.seq, Date.now()]))));
+        writeFileSync(toldEventsFile, JSON.stringify(Object.fromEntries([...recent, ...printed.map((i) => [i.seq, Date.now()])])));
       } catch { /* at worst it is told again */ }
     }
     const boardText = board && typeof digest.board?.text === "string" ? digest.board.text : "";
@@ -478,7 +502,9 @@ if (event === "Stop") {
         signal: AbortSignal.timeout(5000),
       });
       if (res.ok) {
-        shown = { pending: [], done: [...shown.done, ...shown.pending] };
+        const now = readMailShown(stateDir, sessionId); // the watcher may have noted more meanwhile
+        const marked = new Set(shown.pending);
+        shown = { pending: now.pending.filter((id) => !marked.has(id)), done: [...now.done, ...marked] };
         writeMailShown(stateDir, sessionId, shown);
       }
     } catch { /* the next stop retries */ }
@@ -486,8 +512,10 @@ if (event === "Stop") {
   if (continuedStop) silent();
   try {
     const { messages } = await get("/v1/messages?peek=true");
+    shown = readMailShown(stateDir, sessionId);
     const seen = new Set([...shown.pending, ...shown.done]);
-    const real = (Array.isArray(messages) ? messages : []).filter((m) => needsAgent(m) && !seen.has(m.id));
+    const unread = (Array.isArray(messages) ? messages : []).filter((m) => !seen.has(m.id));
+    const real = unread.filter(needsAgent);
     if (real.length === 0) silent();
     // A harness with no stop_hook_active (Goose) would be stopped again for the same mail at every turn end, up to its
     // cap: remember what this session was already stopped for, and stop again only for mail it has not been told of.
@@ -515,14 +543,14 @@ if (event === "Stop") {
       } catch { /* watcher will wake conservatively if the handoff cannot be written */ }
     }
     // Whole messages when they all fit: the chat can act at once instead of spending a step on get_messages.
-    const full = mailInFull(real);
-    if (full && writeMailShown(stateDir, sessionId, { ...shown, pending: [...shown.pending, ...real.map((m) => m.id)] })) {
-      emit(followupOutput(client, `You have ${real.length} unread OpenCadre message(s). ${fullMailNote(toolPrefixFor([client].flat()[0]))} Then you may stop.\n${full}`));
+    const full = mailInFull(unread);
+    if (full && writeMailShown(stateDir, sessionId, { ...shown, pending: [...shown.pending, ...unread.map((m) => m.id)] })) {
+      followUp(`You have ${unread.length} unread OpenCadre message(s). ${fullMailNote(toolPrefixFor([client].flat()[0]))} Then you may stop.\n${full}`);
     }
     const preview = (s) => (s.length > PREVIEW_CHARS ? `${s.slice(0, PREVIEW_CHARS)}…` : s).replace(/\s+/g, " ");
     const lines = real.slice(0, MAX_PREVIEWS).map((m) => `- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
     if (real.length > MAX_PREVIEWS) lines.push(`…and ${real.length - MAX_PREVIEWS} more`);
-    emit(followupOutput(client, `You have ${real.length} unread OpenCadre message(s). Read them with ${toolPrefixFor([client].flat()[0])}get_messages, then you may stop. ${REPLY_RULE}\n${lines.join("\n")}`));
+    followUp(`You have ${real.length} unread OpenCadre message(s). Read them with ${toolPrefixFor([client].flat()[0])}get_messages, then you may stop. ${REPLY_RULE}\n${lines.join("\n")}`);
   } catch (err) {
     if (err instanceof CleanExit) throw err;
     silent();
@@ -550,4 +578,6 @@ try {
   } else {
     throw err;
   }
+} finally {
+  turnNote?.(keptGoing ? "running" : "idle");
 }

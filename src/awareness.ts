@@ -133,7 +133,10 @@ function render(after: number, items: AwarenessItem[], background: AwarenessDige
   return [...lines, ...footer].join("\n");
 }
 
-export function getAwareness(orgId: string, agentId: string, options: { since?: number; board?: boolean } = {}): AwarenessDigest {
+const messageHandled = db.prepare(`SELECT 1 FROM messages WHERE id = ? AND org_id = ?
+  AND ((kind = 'question' AND awaiting_reply = 0) OR (kind <> 'question' AND read_at IS NOT NULL))`);
+
+export function getAwareness(orgId: string, agentId: string, options: { since?: number; board?: boolean; shown?: string[] } = {}): AwarenessDigest {
   sweepTimeline(orgId);
   const agent = db.prepare(`SELECT editing_files, awareness_cursor, project FROM agents WHERE id = ? AND org_id = ?`)
     .get(agentId, orgId) as { editing_files: string | null; awareness_cursor: number | null; project: string | null } | undefined;
@@ -162,7 +165,12 @@ export function getAwareness(orgId: string, agentId: string, options: { since?: 
 
   const items = new Map<number, AwarenessItem>();
   const background: AwarenessDigest["background"] = {};
+  // `shown`: messages a hook already wrote into the caller's chat in full. They stay unread until its turn ends.
+  const shown = new Set(options.shown ?? []);
   const consider = (event: EventRecord, resurfaced: boolean) => {
+    // Mail the caller has read, answered or been shown is not news: telling it to read that again costs it a step.
+    if (event.target_agent_id === agentId && event.subject_type === "message" && event.subject_id
+      && (shown.has(event.subject_id) || messageHandled.get(event.subject_id, orgId))) return;
     const verdict = evaluate(event, viewer, event.type === "decision.recorded" ? projectOf(event.actor_agent_id) : null);
     if (!verdict) return;
     if (verdict.priority === 3) {
