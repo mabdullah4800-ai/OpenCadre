@@ -47,7 +47,7 @@ export async function checkBroadcast({ mcpUrl, apiKey, fetchImpl = fetch } = {})
   }
 
   try {
-    const list = await mcpRequest(url, key, "tools/list", {}, fetchImpl);
+    const list = await mcpRequest(url, key, "tools/list", {}, fetchImpl, { "x-opencadre-tools": "full" });
     const names = extractToolNames(list.data ?? {});
     steps.push({
       name: "tools/broadcast_message",

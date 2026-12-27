@@ -161,8 +161,8 @@ your client:
 
 - **MCP** (`POST /mcp`, Streamable HTTP; every request carries the agent's Bearer
   token. A client that sends `initialize` gets a session, closed after about 30
-  minutes without use; a call without one is answered on its own). A chat is shown nine tools and `more_tools`, which
-  runs any other by name (docs/usage.md). The tools: `send_message`,
+  minutes without use; a call without one is answered on its own). Most chats are shown nine tools and two that
+  run any other by name (docs/usage.md). The tools: `send_message`,
   `broadcast_message` (fan-out to a list of agents, `channel: "project"` (the
   default) for your project, or `channel: "org"` for the whole workspace),
   `ask_clarification`, `get_messages`, `wait_for_message`, `reply`,

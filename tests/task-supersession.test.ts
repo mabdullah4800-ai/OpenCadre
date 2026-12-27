@@ -194,8 +194,8 @@ describe("supersede_task over MCP", () => {
     const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).content ?? []).map((c) => c.text).join("\n");
     try {
       // THE TOOL IS REACHABLE: it appears in the listing a client discovers.
-      const names = ((await client.listTools()).tools ?? []).map((t) => t.name);
-      expect(names, "supersede_task must be discoverable, not merely implemented").toContain("supersede_task");
+      const more = ((await client.listTools()).tools ?? []).find((t) => t.name === "more_tools");
+      expect(JSON.stringify(more?.inputSchema), "supersede_task must be discoverable, not merely implemented").toContain("supersede_task(");
 
       const original = createTask(orgId, { id: agent.agentId, name: "MCP Author" }, { title: "Filed row" });
       const out = text(await client.callTool({ name: "supersede_task", arguments: { taskId: original.id, title: "The correction" } }));

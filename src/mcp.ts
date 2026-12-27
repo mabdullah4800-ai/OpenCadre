@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { ErrorCode, McpError, type ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { authenticateAgentKey, isPausedWorkspaceKey, type AuthedAgent } from "./auth.js";
-import { checkDeviceSession, checkDeviceWithoutSeat, clientLabel, DEFER_SEAT_HEADER, deviceRefusalResponse, isDeviceCredential, type DeviceRefusal } from "./devices.js";
+import { checkDeviceSession, checkDeviceWithoutSeat, CLIENT_HEADER, clientLabel, DEFER_SEAT_HEADER, deviceRefusalResponse, isDeviceCredential, type DeviceRefusal } from "./devices.js";
 import { mcpResource, oauthEnabled, verifyAccessToken, wwwAuthenticate } from "./oauth.js";
 import { PAUSED_ERROR } from "./kill-switch.js";
 import { readOnlyRefusal } from "./billing.js";
@@ -1609,7 +1609,7 @@ ${digest.text || "Nothing new that affects you."}${digest.board?.text ? `\n\n${d
   );
 
   // A connector (ChatGPT) shows a person each tool when they connect it and asks them per tool, so it keeps every name.
-  if (!("connectorFamilyId" in authed) && !wantsFullToolList(req.headers[TOOL_LIST_HEADER])) installShortToolList(server);
+  if (!("connectorFamilyId" in authed) && !wantsFullToolList(req.headers[TOOL_LIST_HEADER])) installShortToolList(server, req.headers[CLIENT_HEADER]);
   return server;
 }
 

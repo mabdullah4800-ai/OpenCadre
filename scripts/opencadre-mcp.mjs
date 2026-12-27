@@ -481,6 +481,10 @@ async function relaySse(res) {
   if (buffer.trim()) flush(buffer);
 }
 
+/** OPENCADRE_TOOL_LIST=full in this server's environment: every tool under its own name, for a person whose coding tool
+ * allows or blocks OpenCadre's tools one by one (docs/usage.md). */
+const TOOL_LIST = process.env.OPENCADRE_TOOL_LIST === "full" ? { "x-opencadre-tools": "full" } : {};
+
 /** The client's own initialize request, kept so the hub session can be re-created after a hub restart. */
 let initializeBody;
 
@@ -504,6 +508,7 @@ async function openSession(sessionHeaders, why) {
         authorization: `Bearer ${device.credential}`,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
+        ...TOOL_LIST,
         ...sessionHeaders,
         ...(opened ? { "mcp-session-id": opened } : {}),
         ...(protocolVersion ? { "mcp-protocol-version": protocolVersion } : {}),
@@ -629,6 +634,7 @@ async function forward(body, channel = null, retried = false) {
         authorization: `Bearer ${device.credential}`,
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
+        ...TOOL_LIST,
         ...requestHeaders,
         ...(requestSession ? { "mcp-session-id": requestSession } : {}),
         ...(protocolVersion ? { "mcp-protocol-version": protocolVersion } : {}),

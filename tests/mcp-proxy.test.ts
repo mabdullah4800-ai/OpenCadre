@@ -135,6 +135,15 @@ describe("opencadre-mcp.mjs: one agent per Claude Code session", () => {
     expect(inbox).toContain(nameA);
   }, 30_000);
 
+  it("asks for every tool by name when its environment says OPENCADRE_TOOL_LIST=full", async () => {
+    const names = async (p: ProxyProcess) => (await p.request("tools/list")).result.tools.map((t: { name: string }) => t.name);
+    expect(await names(proxyA)).toContain("more_tools");
+    const whole = startProxy({ CLAUDE_CODE_SESSION_ID: "tool-A-full-list", CLAUDE_CODE_HOST_SESSION_ID: "host-H1", OPENCADRE_TOOL_LIST: "full" }, project);
+    await whole.initialize();
+    expect(await names(whole)).toContain("claim_task");
+    expect(await names(whole)).not.toContain("more_tools");
+  }, 30_000);
+
   it("runs requests concurrently: a held wait_for_message never blocks a later call", async () => {
     const waitId = 9001;
     proxyA.write({ jsonrpc: "2.0", id: waitId, method: "tools/call", params: { name: "wait_for_message", arguments: { timeoutSeconds: 4 } } });
