@@ -1426,7 +1426,7 @@ export function reply(
   // intentional-fan-out caller (e.g. escalation.ts replying the same body into several operators'
   // separate threads) needs to opt out of the single-turn accidental-repeat guard.
   // answering: the message a closing-message answer is for (examples/hooks/opencadre-awareness.mjs). If this agent has
-  // already said the same on the thread since, with the reply tool, it is not sent a second time.
+  // already said exactly this on the thread since, with the reply tool, it is not sent a second time.
   opts: { skipDuplicateCheck?: boolean; priority?: Priority; answering?: string } = {},
 ): { ok: true; alreadyAnswered?: true } | MessageFailure {
   if (bodyTooLong(body)) return { ok: false, error: MESSAGE_BODY_TOO_LONG };
@@ -1436,7 +1436,7 @@ export function reply(
       `SELECT body FROM messages WHERE org_id = ? AND thread_id = ? AND from_agent_id = ?
          AND rowid > (SELECT rowid FROM messages WHERE org_id = ? AND thread_id = ? AND id = ?)`,
     ).all(orgId, threadId, from.id, orgId, threadId, opts.answering) as { body: string }[];
-    if (said.some((m) => plain(m.body).includes(plain(body)))) return { ok: true, alreadyAnswered: true };
+    if (said.some((m) => plain(m.body) === plain(body))) return { ok: true, alreadyAnswered: true };
   }
   // Only the agent a question was asked of can answer it; the asker's own follow-up must not close it.
   const pendingQuestion = db

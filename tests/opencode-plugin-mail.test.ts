@@ -149,7 +149,8 @@ describe("the plugin: waits on the hub and wakes the chat, once, from the right 
     return (await import(url)).default as { id: string; setup: (ctx: unknown) => Promise<(() => void) | undefined> };
   }
 
-  it("mail that fits is written whole into the chat, and marked read only once a turn there has ended", async () => {
+  it.each([["says when a turn begins", true], ["does not", false]])("mail that fits is written whole into the chat, and marked read only once a turn that had it ended (an OpenCode that %s)", async (_, starts) => {
+    const turn = (...ends: string[]) => [...(starts ? ["session.execution.started"] : []), ...ends].map((type) => ({ type, properties: { sessionID: "ses_A" } }));
     hub = await standInHub({ mailFor: { ses_A: [{ id: "m1", thread_id: "1a2b3c4d-0000", from_agent_name: "Ada", priority: "medium", body: "please rebase" } as { id: string },
       { id: "m2", thread_id: "1a2b3c4d-0000", from_agent_name: "Ada", priority: "low", body: "FYI: the key rotates tonight" } as { id: string }] } });
     const plugin = await loadPlugin(await homeWith(hub.url));
@@ -157,7 +158,7 @@ describe("the plugin: waits on the hub and wakes the chat, once, from the right 
     // Another project's instance in the same process hears the same events, and must leave this chat's mail alone.
     const other = fakeContext({ directory: tmpDir("oc-other-project-"), projectId: "proj-other" }, { ses_A: PROJECT });
     for (const f of [other, a]) cleanups.push((await plugin.setup(f.ctx))!);
-    a.push({ type: "message.updated", properties: { sessionID: "ses_A" } });
+    a.push(starts ? turn()[0] : { type: "message.updated", properties: { sessionID: "ses_A" } });
     expect(await until(() => a.synthetic.length === 1)).toBe(true);
     expect(a.synthetic[0].text).toContain("  > please rebase");
     expect(a.synthetic[0].text).toContain("  > FYI: the key rotates tonight");
@@ -165,11 +166,13 @@ describe("the plugin: waits on the hub and wakes the chat, once, from the right 
     a.push({ type: "message.updated", properties: { sessionID: "ses_A" } });
     await new Promise((r) => setTimeout(r, 200));
     expect(hub.consumed).toEqual([]);
+    // The turn that was already running when the mail was admitted ends.
+    if (starts) for (const type of ["session.execution.succeeded", "session.idle"]) a.push({ type, properties: { sessionID: "ses_A" } });
     // A turn that failed, and the idle event that follows it, prove nothing.
-    for (const type of ["session.execution.failed", "session.idle"]) a.push({ type, properties: { sessionID: "ses_A" } });
+    for (const e of turn("session.execution.failed", "session.idle")) a.push(e);
     await new Promise((r) => setTimeout(r, 200));
     expect(hub.consumed).toEqual([]);
-    for (const f of [other, a]) f.push({ type: "session.idle", properties: { sessionID: "ses_A" } });
+    for (const f of [other, a]) for (const e of turn("session.idle")) f.push(e);
     expect(await until(() => hub.consumed.length === 1)).toBe(true);
     a.push({ type: "session.idle", properties: { sessionID: "ses_A" } });
     await new Promise((r) => setTimeout(r, 200));

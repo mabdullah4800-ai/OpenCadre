@@ -315,8 +315,7 @@ async function sendClosingReplies(refused) {
   const failed = lost.map((id) => `${id.slice(0, 8)}: this hook was stopped while sending it, so it may or may not have arrived`);
   const now = Date.now();
   const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
-  // In a run of continued stops each thread is reported once, and one just answered is only being mentioned: anything more
-  // would keep the chat going. A tool with no continued flag (stopGuard) is in such a run for 10 minutes after a report.
+  // In a run of continued stops each thread is reported once: more would keep the chat going. A tool with no continued flag (stopGuard) is in such a run for 10 minutes after a report.
   const before = note.answered;
   const continued = continuedStop || (Boolean(dialectFor(client).stopGuard) && Object.values(before.told ?? {}).some((at) => now - at < 600_000));
   const since = continued ? before.since ?? 0 : now;
@@ -328,12 +327,14 @@ async function sendClosingReplies(refused) {
     failed.push(text);
   };
   const send = new Map();
+  const kept = {}; // an offer whose answer was empty stays for the next stop, where it can be filled in
   for (const { ref, body } of written.replies) {
     const match = offered.filter((id) => id.startsWith(ref));
     if (match.length === 1 && body) send.set(match[0], [...(send.get(match[0]) ?? []), body]);
-    else if (match.length === 1) tell(ref, `${ref}: the answer was empty`);
-    // Just answered: in this run of stops, or by a second copy of this hook at the same stop.
-    else if (sent[ref] && (continued ? sent[ref].at >= since : sent[ref].tag === hash(body) && now - sent[ref].at < 10_000)) continue;
+    else if (match.length === 1) { kept[match[0]] = note.offers[match[0]]; tell(`${ref} empty`, `${ref}: the answer was empty`); }
+    // The words just sent, again: in this run of stops, or from a second copy of this hook at the same stop.
+    else if (sent[ref]?.tags?.includes(hash(body)) && (continued ? sent[ref].at >= since : now - sent[ref].at < 10_000)) continue;
+    else if (continued && sent[ref]?.at >= since) tell(ref, `${ref}: your answer there already went out, and this different text did not`);
     else tell(ref, `${ref}: no mail on that thread was shown to you this turn`);
   }
   if (offered.length > 0) for (const line of written.missed) tell(hash(line), `"${line}" and what follows it: not a reply line with a thread, outside a code block`);
@@ -341,9 +342,9 @@ async function sendClosingReplies(refused) {
     tell("none", `${offered.map((id) => id.slice(0, 8)).join(", ")}: this tool did not pass on your closing message, so any answer in it was not sent`);
   }
   const refusal = refused ?? (send.size > 0 && !repliesUnasked({ client: hookClient, payload: input, cwd: hookCwd(input) }) ? "this chat's settings now ask before a reply" : null);
-  if (!refusal) for (const [id, bodies] of send) sent[id.slice(0, 8)] = { tag: hash(bodies.join("\n\n")), at: now };
+  if (!refusal) for (const [id, bodies] of send) sent[id.slice(0, 8)] = { tags: bodies.map(hash), at: now };
   const recent = (map) => Object.fromEntries(Object.entries(map).slice(-50));
-  const saved = noteMailShown(stateDir, mailKey, sessionId, { offers: {}, answered: { sent: recent(sent), told: recent(told), since }, sending: refusal ? {} : Object.fromEntries([...send.keys()].map((id) => [id, now])) });
+  const saved = noteMailShown(stateDir, mailKey, sessionId, { offers: refusal ? {} : kept, answered: { sent: recent(sent), told: recent(told), since }, sending: refusal ? {} : Object.fromEntries([...send.keys()].map((id) => [id, now])) });
   await Promise.all([...send].map(async ([id, bodies]) => {
     const ref = id.slice(0, 8), body = bodies.join("\n\n"), answering = note.offers[id];
     if (refusal) return failed.push(`${ref}: ${refusal}`);

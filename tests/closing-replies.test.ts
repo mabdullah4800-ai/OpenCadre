@@ -316,8 +316,28 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     const s = setup("Closing Recap Org"), m = await mail(s);
     await stop(s, "done");
     await stop(s, `Reply to Sender (${m.ref}): yes`, { stop_hook_active: true });
-    for (const recap of ["already sent", "sent earlier: yes"]) expect((await stop(s, `Reply to Sender (${m.ref}): ${recap}`, { stop_hook_active: true })).out).toBe("");
+    const again = async (text: string) => stop(s, `Reply to Sender (${m.ref}): ${text}`, { stop_hook_active: true });
+    expect((await again("yes")).out).toBe("");
+    // Other words may be a new answer, so the agent hears once that they did not go out.
+    expect(told(await again("NO, do not deploy"))).toContain("already went out, and this different text did not");
+    for (const recap of ["already sent", "sent earlier: yes"]) expect((await again(recap)).out).toBe("");
     expect(answers(s)).toEqual(["yes"]);
+  });
+
+  it("an empty answer can be filled in at the next stop", async () => {
+    const s = setup("Closing Refill Org"), m = await mail(s);
+    await stop(s, "done");
+    expect(told(await stop(s, `Reply to Sender (${m.ref}):`, { stop_hook_active: true }))).toContain("the answer was empty");
+    expect((await stop(s, `Reply to Sender (${m.ref}): main`, { stop_hook_active: true })).out).toBe("");
+    expect(answers(s)).toEqual(["main"]);
+  });
+
+  it("a short answer goes out even when the interim reply contains the same letters", async () => {
+    const s = setup("Closing Short Org"), m = await mail(s, "is it green?");
+    await stop(s, "done");
+    await reply(s.orgId, s.me, m.id, "Not sure yet, looking now.");
+    await stop(s, `Reply to Sender (${m.ref}): No`, { stop_hook_active: true });
+    expect(answers(s)).toEqual(["Not sure yet, looking now.", "No"]);
   });
 
   it("the same short words for later mail that was not shown whole are reported, not dropped", async () => {

@@ -1676,7 +1676,7 @@ export function readMailShown(dir, seat, session) {
     elsewhere: new Set(others.filter(([id, at]) => isRecent(at, 10 * MINUTE_MS) && !settled.has(id)).map(([id]) => id)),
     justMarked: done.filter(([, at]) => isRecent(at, 15 * MINUTE_MS)).map(([id]) => id),
     // Answers in the closing message. `offers`: { threadId: id of the newest message shown on it }, good for one turn.
-    // `answered`: { sent: { ref: { tag, at } }, told: { ref or line: at }, since }, so none is sent or reported twice in one
+    // `answered`: { sent: { ref: { tags, at } }, told: { ref or line: at }, since }, so none is sent or reported twice in one
     // run of continued stops, which began at `since`. `sending`: { threadId: when } while one is on its way.
     // `everOffered`: whether this session was ever offered it, so a line that looks like an answer may be meant as one.
     everOffered: Boolean(own?.offers), offers: own?.offers ?? {}, answered: own?.answered ?? {}, sending: own?.sending ?? {},
