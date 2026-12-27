@@ -18,8 +18,11 @@ function isPureAck(body) {
 }
 export const needsAgent = (m) => m?.priority !== "low" && Boolean(m?.awaiting_reply || !isPureAck(m?.body))
 
-/** The notice the chat receives: the same words the Claude Code and Codex watchers use, so an agent reads one
- * instruction everywhere. It names no message content: the chat reads its mail through its own tools. */
+/** Events that end a turn: the documented one and the two measured on OpenCode 2.0.10. */
+export const TURN_ENDED = new Set(["session.idle", "session.execution.succeeded", "session.execution.failed"])
+
+/** The notice the chat receives when its mail does not fit whole (index.js shows it whole when it does): the same words the
+ * Claude Code and Codex watchers use, so an agent reads one instruction everywhere. */
 export const wakeText = (count) =>
   `You have ${count} unread OpenCadre message(s). Use "get_messages" to read them. ${REPLY_RULE}`
 
@@ -49,8 +52,8 @@ export function nextStep({ status, body, known = false, misses = 0 }) {
     const messages = Array.isArray(body?.messages) ? body.messages : []
     if (messages.length === 0) return { action: "wait" }
     const afterId = String(messages[messages.length - 1].id)
-    const count = messages.filter(needsAgent).length
-    return count > 0 ? { action: "wake", count, afterId } : { action: "wait", afterId }
+    const waking = messages.filter(needsAgent)
+    return waking.length > 0 ? { action: "wake", count: waking.length, messages: waking, afterId } : { action: "wait", afterId }
   }
   if (status === 402 || status === 403) return { action: "stop" }
   if (status === 401 && (known || misses + 1 >= NO_SESSION_TRIES)) return { action: "ended" }

@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { chatSeat, HOST_SESSION_HEADER, isIdle, isBillingReadOnly, isProjectNotEnabled, isStopping, mailSeat, NO_SESSION_ERROR, noteMailShown, noteTurn, repliesUnasked, projectIdentity, readDeviceCredential, readMailShown, RESOLVE_ONLY_HEADER, resolveHub, resolveNamedAgent, scopedSessionId, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
+import { chatSeat, HOST_SESSION_HEADER, isIdle, isBillingReadOnly, isProjectNotEnabled, isStopping, mailSeat, NO_SESSION_ERROR, noteMailShown, noteTurn, offersFor, repliesUnasked, projectIdentity, readDeviceCredential, readMailShown, RESOLVE_ONLY_HEADER, resolveHub, resolveNamedAgent, scopedSessionId, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
 import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "./pure-ack.mjs";
 import { foreignHost, silenceFor } from "./opencadre-hook-dialect.mjs";
 
@@ -758,7 +758,7 @@ function deliverWake(waking, urgent, unread) {
     if (idle && unread) {
       full = mailInFull(unread);
       closing = full !== null && repliesUnasked({ client: client ?? "claude-code", payload, cwd: CWD });
-      if (full && !noteMailShown(shownDir, shownSeat(), shownSession, { shown: unread.map((m) => m.id), offered: closing ? unread.map((m) => m.thread_id) : [] })) full = null;
+      if (full && !noteMailShown(shownDir, shownSeat(), shownSession, { shown: unread.map((m) => m.id), ...(closing ? { offers: offersFor(unread) } : {}) })) full = null;
     }
     if (idle) noteTurn(shownDir, turnSeat(), shownSession, "running"); // this wake starts one
     recordWake(waking.length, urgent);

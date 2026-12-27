@@ -150,6 +150,8 @@ function planCursorHooks({ home, awarenessPath, gatePath, stampPath }) {
     sessionStart: [awareness],
     beforeSubmitPrompt: [awareness],
     postToolUse: [awareness],
+    // The closing message, which Cursor gives to no other hook: agents may answer their mail in it (docs/usage.md).
+    afterAgentResponse: [awareness],
     // One follow-up per stop, as Claude Code's and Codex's Stop blocks once (stop_hook_active): the hook never sends one on
     // a stop that a follow-up already continued. Cursor skips the hook once loop_count reaches the limit, and that second
     // stop is where mail shown in full is marked read, so the limit is 2.

@@ -44,7 +44,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chatSeat, closingText, repliesUnasked, codexWakeInstalled, forgetPendingMail, isAmbiguousSession, isBillingReadOnly, isProjectNotEnabled, mailSeat, NO_SESSION_ERROR, noteCleared, noteMailShown, noteTurn, readMailShown, resolveHub, scopedSessionId } from "../../scripts/opencadre-config.mjs";
+import { chatSeat, closingText, offersFor, repliesUnasked, codexWakeInstalled, forgetPendingMail, isAmbiguousSession, isBillingReadOnly, isProjectNotEnabled, mailSeat, NO_SESSION_ERROR, noteCleared, noteMailShown, noteTurn, readMailShown, resolveHub, scopedSessionId } from "../../scripts/opencadre-config.mjs";
 import { closingReplies, fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
 import { parseHookInput, contextOutput, dialectFor, followupOutput, foreignHost, hookCwd, hookEvent, hookSessionId, silenceFor } from "../../scripts/opencadre-hook-dialect.mjs";
 import { hostHandoffFor, toolPrefixFor } from "../../scripts/opencadre-clients.mjs";
@@ -56,8 +56,8 @@ const WAKE_SCRIPT = fileURLToPath(new URL("../../scripts/opencadre-wake.mjs", im
 
 // Injected on every SessionStart: this is what onboards a new session without a human.
 const PROTOCOL = `Fleet protocol:
-- If that is not the agent you expect, stop fleet calls and tell the operator. Work only in your own directory/worktree.
-- Steps re-send your chat: batch fleet calls with other calls.
+- If that is not the agent you expect, stop fleet calls and tell the operator. Work only in your own working directory/worktree.
+- Steps re-send your chat: batch fleet calls with work.
 - set_status (task, files) now and on each task change; get_active_agents if needed.
 - Reply on-thread only if the sender needs an answer, a decision or a result; never just to acknowledge. New topic: send_message. Routine: priority:"low".
 - Never put a key (agt_/org_/dev_, even partially) in any message, status, file, PR or commit; keys live only in client config.
@@ -143,6 +143,29 @@ if (host) {
   const quiet = silenceFor(host);
   if (quiet) process.stdout.write(quiet);
   throw new CleanExit();
+}
+// Cursor sends the closing message to a hook of its own, before `stop`. Kept only for that `stop`, and only what follows
+// the first line that looks like an answer: a chat that isn't answering mail leaves an empty note.
+const cursorNote = () => join(process.env.OPENCADRE_HOOK_HOME || homedir(), ".opencadre", "state", `cursor-closing-${createHash("sha256").update(String(input.conversation_id ?? input.session_id)).digest("hex").slice(0, 16)}.json`);
+if (dialectFor(client).output === "cursor" && input.hook_event_name === "afterAgentResponse") {
+  if (typeof input.text === "string" && typeof input.generation_id === "string") {
+    try {
+      const file = cursorNote(), at = input.text.search(/^.{0,12}Reply to /im);
+      mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+      writeFileSync(file, JSON.stringify({ generation: input.generation_id, text: at < 0 ? "" : input.text }), { mode: 0o600 });
+    } catch { /* then this turn is not offered the closing message */ }
+  }
+  silent();
+}
+if (dialectFor(client).output === "cursor" && input.hook_event_name === "stop") {
+  // The two hooks may overlap, so give the first a moment. `closing_message` stays unset when it never came.
+  for (let tries = 0; tries < 8; tries++) {
+    try {
+      const { generation, text } = JSON.parse(readFileSync(cursorNote(), "utf8"));
+      if (generation === input.generation_id) { input.closing_message = text; break; }
+    } catch { break; /* this Cursor has not sent one */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 // The canonical (Claude Code) name for this harness's event, or null for one we do not handle.
 const event = hookEvent(client, input);
@@ -264,51 +287,67 @@ if ([client].flat().includes("claude-code")) {
   else if (event === "SessionStart" && input.source === "clear") noteCleared(stateDir, turnSeat, sessionId);
 }
 /** Answers written in the closing message (pure-ack.mjs closingReplies). */
-const written = event === "Stop" ? closingReplies(closingText(input)) : [];
-// A stop that a hook already continued is let go, unless mail shown in full still has to be marked read, or answered (below).
-if (continuedStop && written.length === 0 && readMailShown(stateDir, mailKey, sessionId).pending.length === 0) silent();
-const mayAnswerInClosing = () => repliesUnasked({ client: [client].flat()[0], payload: input, cwd: hookCwd(input) });
+const written = event === "Stop" ? closingReplies(closingText(input)) : { replies: [], missed: [] };
+const mailNote = () => readMailShown(stateDir, mailKey, sessionId);
+// A stop that a hook already continued is let go, unless mail shown in full still has to be marked read or answered (below).
+if (continuedStop) {
+  const { pending, offers, sending } = mailNote();
+  if (pending.length + Object.keys(offers).length + Object.keys(sending).length + written.replies.length === 0) silent();
+}
+const hookClient = typeof client === "string" ? client : null;
+/** What is left of the hook's time: coding tools stop it after 10 seconds, and then nothing it says is heard. */
+const timeLeft = (most) => Math.max(1, Math.min(most, 8500 - performance.now()));
 /** Sends the answers in the closing message, and returns what the agent must be told: "" when all went out. Only to a thread
- * whose mail was written into THIS chat with the offer to answer this way. A thread is closed to this path before its answer
- * is sent, whatever comes of it, so nothing is sent twice and a refusal is told once. */
-async function sendClosingReplies() {
-  if (written.length === 0) return "";
-  const { threads } = readMailShown(stateDir, mailKey, sessionId);
-  const ids = Object.keys(threads);
-  if (ids.length === 0) return ""; // never offered here: an ordinary sentence that looks like one
-  const failed = [];
-  const send = [];
-  for (const { ref, body } of written) {
-    const match = ids.filter((id) => id.startsWith(ref));
-    if (match.length === 1 && threads[match[0]] === "closed") continue; // answered before; now only mentioned
-    if (match.length !== 1) { if (!continuedStop) failed.push(`${ref}: no mail on such a thread was shown to you`); }
-    else if (!body) failed.push(`${ref}: the answer was empty`);
-    else if (send.some((s) => s.id === match[0])) send.find((s) => s.id === match[0]).body += `\n\n${body}`;
-    else send.push({ id: match[0], ref, body });
+ * whose mail was written into THIS chat, with the offer to answer this way, for the turn that now ends. The offers end here,
+ * before anything is sent, so an answer is dealt with once. `refused`: why nothing can be sent now. */
+async function sendClosingReplies(refused) {
+  const note = mailNote();
+  const lost = Object.entries(note.sending).filter(([, at]) => Date.now() - at > 12_000).map(([id]) => id);
+  const offered = Object.keys(note.offers);
+  if (!note.everOffered) return ""; // never offered here: an ordinary sentence that looks like one
+  const failed = lost.map((id) => `${id.slice(0, 8)}: this hook was stopped while sending it, so it may or may not have arrived`);
+  const handled = new Set(note.handled);
+  const once = (...what) => { // whether this is the first time, noting it
+    const tag = createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 16);
+    return !handled.has(tag) && Boolean(handled.add(tag));
+  };
+  const send = new Map();
+  for (const { ref, body } of written.replies) {
+    const match = offered.filter((id) => id.startsWith(ref));
+    if (match.length === 1 && body) { send.set(match[0], [...(send.get(match[0]) ?? []), body]); once(ref, body); }
+    else if (once(ref, body)) failed.push(`${ref}: ${match.length === 1 ? "the answer was empty" : "no mail on that thread was shown to you this turn"}`);
   }
-  const allowed = send.length > 0 && mayAnswerInClosing();
-  if (send.length > 0 && !noteMailShown(stateDir, mailKey, sessionId, { closed: send.map((s) => s.id) })) {
-    failed.push(...send.map((s) => `${s.ref}: OpenCadre could not write its state on this computer`));
-  } else {
-    await Promise.all(send.map(async ({ id, ref, body }) => {
-      if (!allowed) return failed.push(`${ref}: this chat's settings now ask before a reply`);
-      const requestId = createHash("sha256").update(JSON.stringify([mailKey, sessionId, id, body])).digest("hex");
-      const post = () => fetch(`${base}/v1/messages/${encodeURIComponent(id)}/reply`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${key}`, "content-type": "application/json", ...headers, "idempotency-key": requestId },
-        body: JSON.stringify({ body }),
-        signal: AbortSignal.timeout(2500),
-      });
-      try {
-        // The same key both times: the hub runs it once.
-        const res = await post().catch(post);
-        if (res.ok) return;
-        const { error } = await res.json().catch(() => ({}));
-        failed.push(`${ref}: ${String(error ?? `HTTP ${res.status}`).replace(/\s+/g, " ").slice(0, 200)}`);
-      } catch { failed.push(`${ref}: the hub did not answer, so it may or may not have arrived`); }
-    }));
+  if (offered.length > 0) for (const line of written.missed) if (once(line)) failed.push(`"${line}": not a reply line with a thread, outside a code block`);
+  if (offered.length > 0 && closingText(input) === null && once("no closing message", offered, Object.values(note.offers))) {
+    failed.push(`${offered.map((id) => id.slice(0, 8)).join(", ")}: this tool did not pass on your closing message, so any answer in it was not sent`);
   }
-  return failed.length === 0 ? "" : `OpenCadre did not send ${failed.length} of the answers in your closing message. If still needed, send them with ${toolPrefixFor([client].flat()[0])}reply.\n${failed.map((f) => `- ${f}`).join("\n")}`;
+  const refusal = refused ?? (send.size > 0 && !repliesUnasked({ client: hookClient, payload: input, cwd: hookCwd(input) }) ? "this chat's settings now ask before a reply" : null);
+  const now = Date.now();
+  const saved = noteMailShown(stateDir, mailKey, sessionId, { offers: {}, handled: [...handled].slice(-100), sending: refusal ? {} : Object.fromEntries([...send.keys()].map((id) => [id, now])) });
+  await Promise.all([...send].map(async ([id, bodies]) => {
+    const ref = id.slice(0, 8), body = bodies.join("\n\n"), answering = note.offers[id];
+    if (refusal) return failed.push(`${ref}: ${refusal}`);
+    // The same key for a retry, or for a second copy of this hook: the hub runs it once.
+    const requestId = createHash("sha256").update(JSON.stringify([mailKey, sessionId, id, answering, body])).digest("hex");
+    const post = () => fetch(`${base}/v1/messages/${encodeURIComponent(id)}/reply`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json", ...headers, "idempotency-key": requestId },
+      // `answering`: the hub leaves it out if this agent already answered that message with the reply tool.
+      body: JSON.stringify({ body, answering }),
+      signal: AbortSignal.timeout(timeLeft(2500)),
+    });
+    try {
+      let res = await post().catch(post);
+      if (res.status === 409) { await new Promise((r) => setTimeout(r, 400)); res = await post(); }
+      if (res.ok) return;
+      const { error } = await res.json().catch(() => ({}));
+      failed.push(`${ref}: ${String(error ?? `HTTP ${res.status}`).replace(/\s+/g, " ").slice(0, 200)}`);
+    } catch { failed.push(`${ref}: the hub did not answer, so it may or may not have arrived`); }
+  }));
+  if (send.size > 0 && !refusal) noteMailShown(stateDir, mailKey, sessionId, { sending: {} });
+  // Without a saved note the same text would be reported at every stop: then only a first stop says it.
+  if (failed.length === 0 || (!saved && continuedStop)) return "";
+  return `OpenCadre did not send ${failed.length} of the answers in your closing message. If still needed, send them with ${toolPrefixFor([client].flat()[0])}reply.\n${failed.map((f) => `- ${f}`).join("\n")}`;
 }
 /** A tool call or a turn end proves the chat has run with the mail written into it, so mark that mail read. At the first
  * tool call rather than only at the end: a long turn would otherwise look, to the sender and to the hub's escalations, like
@@ -322,7 +361,7 @@ async function markShownRead() {
       method: "POST",
       headers: { authorization: `Bearer ${key}`, "content-type": "application/json", ...headers },
       body: JSON.stringify({ messageIds: pending }),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(event === "Stop" ? timeLeft(5000) : 5000),
     });
     if (res.ok) noteMailShown(stateDir, mailKey, sessionId, { marked: pending });
   } catch { /* the next stop retries */ }
@@ -380,7 +419,7 @@ const retryText = (retry) => retry.kind === "capacity"
 async function get(path) {
   const res = await fetch(`${base}${path}`, {
     headers: { authorization: `Bearer ${key}`, ...headers, ...updates },
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(event === "Stop" ? timeLeft(5000) : 5000),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -530,6 +569,10 @@ async function digestText({ board = false } = {}) {
 const pendingIdentity = readIdentityRetry();
 // Capacity has no promised recovery interval. Prompts, tools and Stop must not create retry traffic.
 // Explicit SessionStart can recheck after separately supported capacity recovery.
+if (event === "Stop" && (pendingIdentity?.kind === "capacity" || (pendingIdentity?.kind === "throttle" && Date.now() < pendingIdentity.retryAt))) {
+  const unsent = await sendClosingReplies("the hub is refusing this chat for now (HTTP 429); try again later");
+  if (unsent) followUp(unsent);
+}
 if (pendingIdentity?.kind === "capacity" && event !== "SessionStart") silent();
 if (pendingIdentity?.kind === "throttle" && Date.now() < pendingIdentity.retryAt) {
   if (event === "SessionStart") inject(event, retryText(pendingIdentity));
@@ -584,8 +627,7 @@ if (event === introEvent && ((source === "device" && !announced()) || pendingIde
 }
 
 if (event === "Stop") {
-  const unsent = await sendClosingReplies();
-  await markShownRead();
+  const [unsent] = await Promise.all([sendClosingReplies(), markShownRead()]);
   if (unsent) followUp(unsent);
   if (continuedStop) silent();
   try {
@@ -621,8 +663,8 @@ if (event === "Stop") {
     }
     // Whole messages when they all fit: the chat can act at once instead of spending a step on get_messages.
     const full = mailInFull(unread);
-    const closing = full !== null && mayAnswerInClosing();
-    if (full && noteMailShown(stateDir, mailKey, sessionId, { shown: unread.map((m) => m.id), offered: closing ? unread.map((m) => m.thread_id) : [] })) {
+    const closing = full !== null && repliesUnasked({ client: hookClient, payload: input, cwd: hookCwd(input) });
+    if (full && noteMailShown(stateDir, mailKey, sessionId, { shown: unread.map((m) => m.id), ...(closing ? { offers: offersFor(unread) } : {}) })) {
       followUp(`You have ${unread.length} unread OpenCadre message(s). ${fullMailNote(toolPrefixFor([client].flat()[0]), closing)} Then you may stop.\n${full}`);
     }
     const preview = (s) => (s.length > PREVIEW_CHARS ? `${s.slice(0, PREVIEW_CHARS)}…` : s).replace(/\s+/g, " ");

@@ -3,11 +3,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { db } from "../src/db.js";
 import { app } from "../src/rest.js";
 import { createOrganization, getMessages, registerAgent, reply, sendMessage } from "../src/service.js";
-import { chatSeat, noteTurn, repliesUnasked } from "../scripts/opencadre-config.mjs";
+import { chatSeat, closingText, mailSeat, noteMailShown, noteTurn, repliesUnasked } from "../scripts/opencadre-config.mjs";
 import { closingReplies } from "../scripts/pure-ack.mjs";
 import { SPAWN_TEST_TIMEOUT_MS } from "./helpers/spawn.js";
 import { tmpDir } from "./helpers/tmp.js";
@@ -16,13 +18,14 @@ const WAKE = path.join(process.cwd(), "scripts", "opencadre-wake.mjs");
 const HOOK = path.join(process.cwd(), "examples", "hooks", "opencadre-awareness.mjs");
 let server: http.Server;
 let baseUrl: string;
-/** What happens to a reply request: "drop" cuts the connection after the hub has run it. */
-let replies: "ok" | "drop-once" | "refuse" = "ok";
+/** What happens to a reply request: "drop-once" cuts the connection after the hub has run it, "hang" never answers. */
+let replies: "ok" | "drop-once" | "refuse" | "hang" = "ok";
 let posts = 0;
 beforeAll(async () => {
   server = http.createServer((req, res) => {
     if (/\/reply$/.test(req.url ?? "")) {
       posts++;
+      if (replies === "hang") return;
       if (replies === "refuse") return void res.writeHead(402, { "content-type": "application/json" }).end(JSON.stringify({ error: "plan lapsed" }));
       if (replies === "drop-once") { replies = "ok"; res.end = (() => { req.socket.destroy(); return res; }) as typeof res.end; }
     }
@@ -46,7 +49,7 @@ function setup(name: string, rules: object | null = { allow: ["mcp__opencadre-se
   noteTurn(state, chatSeat(me.apiKey), SESSION, "idle");
   const env = { OPENCADRE_URL: baseUrl, OPENCADRE_KEY: me.apiKey, OPENCADRE_WAIT_SECONDS: "1", OPENCADRE_WAKE_STATE_DIR: state, OPENCADRE_AWARENESS_STATE_DIR: state, OPENCADRE_HOOK_HOME: home,
     ProgramFiles: path.join(home, "none"), CLAUDE_CONFIG_DIR: "", CLAUDE_PROJECT_DIR: "", CLAUDE_CODE_SESSION_ID: "", CLAUDE_CODE_HOST_SESSION_ID: "", CLAUDE_CODE_SESSION_ATTENDED: "1" };
-  return { orgId, home, project, env, me: { id: me.agentId, name: "Reader" }, peer: { id: peer.agentId, name: "Sender" } };
+  return { orgId, home, project, env, state, me: { id: me.agentId, name: "Reader" }, peer: { id: peer.agentId, name: "Sender" } };
 }
 type Setup = ReturnType<typeof setup>;
 function run(s: Setup, script: string, args: string[], payload: object) {
@@ -64,23 +67,43 @@ const mail = async (s: Setup, body = "which branch?") => {
   const sent = await sendMessage(s.orgId, s.peer, "Reader", body) as { threadId: string };
   return { id: sent.threadId, ref: sent.threadId.slice(0, 8) };
 };
-const answers = (s: Setup) => getMessages(s.orgId, s.peer.id, undefined, { peek: true }).map((m) => m.body);
+/** Everything this chat's agent has sent, read or not. */
+const answers = (s: Setup) => (db.prepare("SELECT body FROM messages WHERE org_id = ? AND from_agent_id = ? ORDER BY rowid").all(s.orgId, s.me.id) as { body: string }[]).map((m) => m.body);
 
 describe("closingReplies", () => {
+  const found = (text: string) => closingReplies(text).replies;
   it("finds each answer, which runs to the next one or the end", () => {
-    expect(closingReplies("All done.\n\nReply to Ada (1A2b3c4d): merged.\nTests pass.\n\n**Reply to Bo Li (99999999-aaaa-bbbb-cccc-000000000000):** no")).toEqual([
-      { ref: "1a2b3c4d", body: "merged.\nTests pass." }, { ref: "99999999", body: "no" }]);
-    expect(closingReplies("- Reply to Ada (1a2b3c4d):\r\nline one\r\nline two")).toEqual([{ ref: "1a2b3c4d", body: "line one\nline two" }]);
+    expect(closingReplies("All done.\n\nReply to Ada (1A2b3c4d): merged.\nTests pass.\n\n**Reply to Bo Li (99999999-aaaa-bbbb-cccc-000000000000):** no")).toEqual({ replies: [
+      { ref: "1a2b3c4d", body: "merged.\nTests pass." }, { ref: "99999999", body: "no" }], missed: [] });
+    expect(found("- Reply to Ada (1a2b3c4d):\r\nline one\r\nline two")).toEqual([{ ref: "1a2b3c4d", body: "line one\nline two" }]);
   });
-  it("is not fooled by quotes, code, or prose", () => {
-    for (const text of ["> Reply to Ada (1a2b3c4d): x", "```\nReply to Ada (1a2b3c4d): x\n```", "~~~md\n```\nReply to Ada (1a2b3c4d): x\n~~~", "I will Reply to Ada (1a2b3c4d): later", "Reply to Ada: hi", "Reply to Ada (soon): hi", ""]) expect(closingReplies(text), text).toEqual([]);
-    expect(closingReplies("Reply to Ada (1a2b3c4d): run\n```\nReply to Bo (99999999): no\n```\nthen stop")).toEqual([{ ref: "1a2b3c4d", body: "run\n```\nReply to Bo (99999999): no\n```\nthen stop" }]);
+  it("takes the ways an agent writes the line", () => {
+    for (const line of ["Reply to Ada (laptop) (1a2b3c4d): x", "Reply to Ada (`1a2b3c4d`): x", "Reply to Ada (thread 1a2b3c4d): x", "### Reply to Ada (1a2b3c4d): x", "1. Reply to Ada (1a2b3c4d): x", "*Reply to Ada (1a2b3c4d)*: x"]) expect(found(line), line).toEqual([{ ref: "1a2b3c4d", body: "x" }]);
+    expect(found("```npm test``` passes.\nReply to Ada (1a2b3c4d): x")).toHaveLength(1);
+  });
+  it("never sends quotes, code or prose; what looks meant as an answer is named instead", () => {
+    for (const text of ["> Reply to Ada (1a2b3c4d): x", "I will Reply to Ada (1a2b3c4d): later", "I replied to Ada.", ""]) expect(closingReplies(text), text).toEqual({ replies: [], missed: [] });
+    for (const text of ["```\nReply to Ada (1a2b3c4d): x\n```", "~~~md\n```\nReply to Ada (1a2b3c4d): x\n~~~", "- ```\n  Reply to Ada (1a2b3c4d): x\n  ```", "    Reply to Ada (1a2b3c4d): x", "Reply to Ada: hi", "Reply to Ada (soon): hi", "Reply to Ada [1a2b3c4d]: hi"]) {
+      expect(closingReplies(text).replies, text).toEqual([]);
+      expect(closingReplies(text).missed, text).toHaveLength(1);
+    }
+    expect(found("Reply to Ada (1a2b3c4d): run\n```\nReply to Bo (99999999): no\n```\nthen stop")).toEqual([{ ref: "1a2b3c4d", body: "run\n```\nReply to Bo (99999999): no\n```\nthen stop" }]);
+  });
+  it("an answer meant for someone else is not sent to the agent above it", () => {
+    expect(closingReplies("Reply to Ada (1a2b3c4d): yes\nReply to Bo [99999999]: the secret")).toEqual({ replies: [{ ref: "1a2b3c4d", body: "yes" }], missed: ["Reply to Bo [99999999]: the secret"] });
+  });
+  it("stays fast on hostile text", () => {
+    const start = Date.now();
+    closingReplies(`Reply to ${"(1a2b3c4".repeat(20_000)}\n`.repeat(3) + " ".repeat(100_000));
+    expect(Date.now() - start).toBeLessThan(1000);
   });
 });
 
 describe("repliesUnasked", () => {
-  const ask = (rules: object | string | null, payload: object = {}, more: { choice?: string; client?: string; local?: object; codex?: string } = {}) => {
-    const home = tmpDir("unasked-"), cwd = tmpDir("unasked-project-");
+  const ask = (rules: object | string | null, payload: object = {}, more: { choice?: string; client?: string; local?: object; above?: object; managed?: object; codex?: string } = {}) => {
+    const home = tmpDir("unasked-"), repo = tmpDir("unasked-project-"), cwd = path.join(repo, "sub");
+    if (more.above) { mkdirSync(path.join(repo, ".claude"), { recursive: true }); writeFileSync(path.join(repo, ".claude", "settings.local.json"), JSON.stringify({ permissions: more.above })); }
+    if (more.managed) { mkdirSync(path.join(home, "none", "ClaudeCode"), { recursive: true }); writeFileSync(path.join(home, "none", "ClaudeCode", "managed-settings.json"), JSON.stringify(more.managed)); }
     for (const d of [path.join(home, ".claude"), path.join(home, ".opencadre"), path.join(cwd, ".claude")]) mkdirSync(d, { recursive: true });
     if (rules) writeFileSync(path.join(home, ".claude", "settings.json"), typeof rules === "string" ? rules : JSON.stringify({ permissions: rules }));
     if (more.local) writeFileSync(path.join(cwd, ".claude", "settings.local.json"), JSON.stringify({ permissions: more.local }));
@@ -92,7 +115,7 @@ describe("repliesUnasked", () => {
     expect(ask(null)).toBe(false);
     expect(ask(null, { permission_mode: "auto" })).toBe(false);
     for (const rule of ["mcp__opencadre-session", "mcp__opencadre-session__*", NAME, "mcp__opencadre__reply"]) expect(ask({ allow: [rule] }), rule).toBe(true);
-    for (const rule of ["mcp__opencadre-session__get_messages", "Bash", "mcp__other__reply", "mcp__opencadrex__reply", "mcp__*", "*", 7]) expect(ask({ allow: [rule] }), String(rule)).toBe(false);
+    for (const rule of ["mcp__opencadre-session__get_messages", "Bash", "mcp__other__reply", "mcp__opencadrex__reply", "mcp__*", "*", 7, "mcp__opencadre-session__reply(priority:low)"]) expect(ask({ allow: [rule] }), String(rule)).toBe(false);
     expect(ask(null, {}, { local: { allow: [NAME] } })).toBe(true);
     expect(ask(null, { permission_mode: "bypassPermissions" })).toBe(true);
   });
@@ -102,8 +125,20 @@ describe("repliesUnasked", () => {
     }
     expect(ask({ allow: [NAME], deny: ["mcp__opencadre-session__delete_fact", "Bash(*)"] })).toBe(true);
     expect(ask({ allow: [NAME] }, {}, { local: { ask: [NAME] } })).toBe(false);
+    expect(ask({ allow: [NAME] }, {}, { above: { deny: [NAME] } }), "a rule at the repository's root").toBe(false);
+    expect(ask(null, {}, { above: { allow: [NAME] } }), "an allow rule there is not Claude Code's for this folder").toBe(false);
     expect(ask({ allow: [NAME] }, { permission_mode: "plan" })).toBe(false);
     expect(ask("{ not json", { permission_mode: "bypassPermissions" })).toBe(false);
+  });
+  it("a git worktree also follows its main checkout's rules", () => {
+    const home = tmpDir("unasked-"), main = tmpDir("unasked-main-"), tree = tmpDir("unasked-tree-");
+    mkdirSync(path.join(main, ".claude")); writeFileSync(path.join(main, ".claude", "settings.local.json"), JSON.stringify({ permissions: { deny: [NAME] } }));
+    writeFileSync(path.join(tree, ".git"), `gitdir: ${main.replaceAll("\\", "/")}/.git/worktrees/tree\n`);
+    expect(repliesUnasked({ client: "claude-code", payload: { last_assistant_message: "x", permission_mode: "bypassPermissions" }, cwd: tree, home, env: { ProgramFiles: home } })).toBe(false);
+  });
+  it.runIf(process.platform === "win32")("an organization that allows only its own rules is followed", () => {
+    expect(ask({ allow: [NAME] }, {}, { managed: { allowManagedPermissionRulesOnly: true }, choice: "on" })).toBe(false);
+    expect(ask(null, {}, { managed: { allowManagedPermissionRulesOnly: true, permissions: { allow: [NAME] } } })).toBe(true);
   });
   it("the person's own choice: on for any tool that sends its closing message, off for all", () => {
     expect(ask(null, { permission_mode: "auto" }, { choice: "on\r\n" })).toBe(true);
@@ -113,6 +148,10 @@ describe("repliesUnasked", () => {
     expect(ask(null, { permission_mode: "bypassPermissions" }, { client: "codex" })).toBe(true);
     expect(ask(null, {}, { client: "codex" })).toBe(false);
     expect(ask(null, { permission_mode: "bypassPermissions" }, { client: "codex", codex: '[mcp_servers.opencadre.tools.reply]\napproval_mode = "prompt"\n' })).toBe(false);
+    expect(ask(null, {}, { client: "codex", choice: "on", codex: '[mcp_servers.opencadre]\ndisabled_tools = ["reply"]\n' })).toBe(false);
+    expect(ask(null, {}, { client: "codex", choice: "on", codex: '[mcp_servers.other]\ndisabled_tools = ["x"]\n' })).toBe(true);
+    expect(ask(null, {}, { client: undefined, choice: "on" }), "client defaults to Claude Code in this helper").toBe(true);
+    expect(repliesUnasked({ payload: { last_assistant_message: "x", permission_mode: "bypassPermissions" } }), "a hook that doesn't know its tool").toBe(false);
     expect(ask(null, { last_assistant_message: undefined, prompt_response: "x" }, { choice: "on", client: "gemini" })).toBe(true);
   });
 });
@@ -125,7 +164,7 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     expect(await stop(s, `Checked it.\n\nReply to Sender (${m.ref}): main, at abc123`)).toMatchObject({ code: 0, out: "" });
     expect(answers(s)).toEqual(["main, at abc123"]);
     expect(getMessages(s.orgId, s.me.id, undefined, { peek: true })).toEqual([]);
-    // Said again later: already answered, so not sent twice and not a mistake.
+    // Said again later: already sent, so not sent twice and not a mistake.
     expect(await stop(s, `As I said:\nReply to Sender (${m.ref}): main, at abc123`)).toMatchObject({ code: 0, out: "" });
     expect(answers(s)).toHaveLength(1);
   });
@@ -137,13 +176,62 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     expect(answers(s)).toEqual(["yes"]);
   });
 
-  it("works in Gemini CLI, which names the closing message differently, once switched on", async () => {
-    const s = setup("Closing Gemini Org", null), m = await mail(s);
+  // Each tool's own end-of-turn input, as its vendor documents it (closingText). None but Claude Code and Codex says enough
+  // about its permissions, so these need the person's switch.
+  const ends: Record<string, (text: string, active: boolean) => object> = {
+    gemini: (text, active) => ({ hook_event_name: "AfterAgent", prompt_response: text, stop_hook_active: active }),
+    qwen: (text, active) => ({ last_assistant_message: text, permission_mode: "yolo", stop_hook_active: active }),
+    grok: (text, active) => ({ lastAssistantMessage: text, permissionMode: "bypassPermissions", reason: "end_turn", stopHookActive: active }),
+    goose: (text) => ({ hook_event_name: undefined, event: "Stop", last_assistant_message: text }),
+    vibe: (text) => ({ hook_event_name: "post_agent", response_text: text }),
+  };
+  it.each(Object.keys(ends))("works in %s once switched on", async (client) => {
+    const s = setup(`Closing ${client} Org`, null), m = await mail(s);
+    const end = (text: string, active: boolean) => run(s, HOOK, ["--client", client], { permission_mode: undefined, last_assistant_message: undefined, ...ends[client](text, active) });
     writeFileSync(path.join(s.home, ".opencadre", "closing-replies"), "on");
-    const end = (text: string, active: boolean) => run(s, HOOK, ["--client", "gemini"], { hook_event_name: "AfterAgent", prompt_response: text, permission_mode: undefined, stop_hook_active: active });
-    expect((await end("done", false)).out).toContain("Reply to NAME (THREAD)");
+    const notice = (await end("done", false)).out;
+    expect(notice).toContain("Reply to NAME (THREAD)");
     expect((await end(`Reply to Sender (${m.ref}): yes`, true)).out).toBe("");
     expect(answers(s)).toEqual(["yes"]);
+    expect(getMessages(s.orgId, s.me.id, undefined, { peek: true })).toEqual([]);
+  });
+
+  it("without the switch those tools are told to use the reply tool", async () => {
+    const out = await Promise.all(Object.keys(ends).map(async (client) => {
+      const s = setup(`Closing Off ${client} Org`, null);
+      await mail(s);
+      return (await run(s, HOOK, ["--client", client], { permission_mode: undefined, last_assistant_message: undefined, ...ends[client]("done", false) })).out;
+    }));
+    for (const text of out) { expect(text).toContain("Answer with reply."); expect(text).not.toContain("THREAD"); }
+  });
+
+  it("works in Cursor, whose closing message comes to a hook of its own", async () => {
+    const s = setup("Closing Cursor Org", null), m = await mail(s);
+    writeFileSync(path.join(s.home, ".opencadre", "closing-replies"), "on");
+    const cursor = (generation: string, event: string, extra: object) => run(s, HOOK, ["--client", "cursor"], { hook_event_name: event, conversation_id: SESSION, generation_id: generation, permission_mode: undefined, workspace_roots: [s.project], ...extra });
+    const said = (generation: string, text: string) => cursor(generation, "afterAgentResponse", { text });
+    const end = async (generation: string, loop_count: number) => (JSON.parse((await cursor(generation, "stop", { status: "completed", loop_count })).out || "{}") as { followup_message?: string }).followup_message ?? "";
+    await said("g1", "Something private.");
+    expect(readdirSync(path.join(s.home, ".opencadre", "state")).map((f) => readFileSync(path.join(s.home, ".opencadre", "state", f), "utf8")).join()).not.toContain("private");
+    expect(await end("g1", 0)).toContain("Reply to NAME (THREAD)");
+    await said("g2", `Done.\nReply to Sender (${m.ref}): yes`);
+    expect(await end("g2", 1)).toBe("");
+    expect(answers(s)).toEqual(["yes"]);
+    // Offered, but the closing message of the next turn never arrives: said, not lost.
+    await reply(s.orgId, s.peer, m.id, "and the tests?");
+    await said("g3", "done");
+    expect(await end("g3", 0)).toContain("and the tests?");
+    expect(await end("g4", 1)).toContain("did not pass on your closing message");
+    // A Cursor that never sent one is not offered it.
+    const old = setup("Closing Old Cursor Org", null);
+    writeFileSync(path.join(old.home, ".opencadre", "closing-replies"), "on");
+    await mail(old);
+    expect((await run(old, HOOK, ["--client", "cursor"], { hook_event_name: "stop", conversation_id: SESSION, generation_id: "g1", status: "completed", loop_count: 0, last_assistant_message: undefined })).out).not.toContain("THREAD");
+  });
+
+  it("Grok cuts a very long closing message at its end, where the answers are: then it is not used", () => {
+    expect(closingText({ lastAssistantMessage: "x".repeat(32_768) })).toBeNull();
+    expect(closingText({ lastAssistantMessage: "x" })).toBe("x");
   });
 
   it("a chat whose tool asks before a reply is never offered it, and nothing is sent for it", async () => {
@@ -168,7 +256,7 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     await mail(s, "first");
     await stop(s, "done");
     const other = await mail(s, "second, not shown yet");
-    expect(told(await stop(s, `Reply to Sender (${other.ref}): yes`))).toContain("no mail on such a thread was shown to you");
+    expect(told(await stop(s, `Reply to Sender (${other.ref}): yes`))).toContain("no mail on that thread was shown to you");
     expect(answers(s)).toEqual([]);
   });
 
@@ -199,7 +287,63 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     await stop(s, `Reply to Sender (${m.ref}): yes`, { stop_hook_active: true });
     await reply(s.orgId, s.peer, m.id, "and the tests?");
     expect(told(await stop(s, "done"))).toContain("and the tests?");
-    await stop(s, `Reply to Sender (${m.ref}): green`, { stop_hook_active: true });
-    expect(answers(s)).toEqual(expect.arrayContaining(["green"]));
+    await stop(s, `Reply to Sender (${m.ref}): yes`, { stop_hook_active: true });
+    expect(answers(s), "the same words, for a new question").toEqual(["yes", "yes"]);
+  });
+
+  it("an offer is good for one turn: a later draft is not sent, and the agent is told once", async () => {
+    const s = setup("Closing Later Org"), m = await mail(s);
+    await stop(s, "done");
+    await stop(s, "Looking into it.", { stop_hook_active: true });
+    const draft = `Draft for you to check:\nReply to Sender (${m.ref}): we will pay 500`;
+    expect(told(await stop(s, draft))).toContain("no mail on that thread was shown to you this turn");
+    expect((await stop(s, draft)).out).toBe("");
+    expect(answers(s)).toEqual([]);
+  });
+
+  it("a wrong thread, an empty answer or a line in a code block is told once, never dropped, and cannot loop", async () => {
+    const s = setup("Closing Wrong Org"), m = await mail(s);
+    for (const text of ["Reply to Sender (00000000): yes", `Reply to Sender (${m.ref}):`, `\`\`\`\nReply to Sender (${m.ref}): yes\n\`\`\``]) {
+      await reply(s.orgId, s.peer, m.id, `again ${text.length}`);
+      expect(told(await stop(s, "done"))).toContain("Reply to NAME");
+      expect(told(await stop(s, text, { stop_hook_active: true })), text).toContain("did not send 1 of the answers");
+      expect((await stop(s, text, { stop_hook_active: true })).out).toBe("");
+    }
+    expect(answers(s)).toEqual([]);
+  });
+
+  it("an answer already given with the reply tool is not given again", async () => {
+    const s = setup("Closing Both Org"), m = await mail(s);
+    await stop(s, "done");
+    await reply(s.orgId, s.me, m.id, "merged at abc123");
+    expect((await stop(s, `- Reply to Sender (${m.ref}): sent, merged at abc123`, { stop_hook_active: true })).out).toBe("");
+    expect(answers(s)).toEqual(["merged at abc123"]);
+  });
+
+  it("a hub that hangs is reported inside the 10 seconds a coding tool gives a hook", async () => {
+    const s = setup("Closing Hang Org"), m = await mail(s);
+    await stop(s, "done");
+    replies = "hang";
+    try {
+      const start = Date.now();
+      expect(told(await stop(s, `Reply to Sender (${m.ref}): yes`, { stop_hook_active: true }))).toContain("may or may not have arrived");
+      expect(Date.now() - start).toBeLessThan(9000);
+    } finally { replies = "ok"; }
+  });
+
+  it("a hook stopped in the middle of sending leaves a note, and the next one says so", async () => {
+    const s = setup("Closing Killed Org"), m = await mail(s);
+    await stop(s, "done");
+    noteMailShown(s.state, mailSeat(s.env.OPENCADRE_KEY), SESSION, { offers: {}, sending: { [m.id]: Date.now() - 60_000 } });
+    expect(told(await stop(s, "next"))).toContain("was stopped while sending it");
+    expect((await stop(s, "next")).out).toBe("");
+  });
+
+  it("while the hub refuses the chat, an answer is reported rather than dropped", async () => {
+    const s = setup("Closing Throttled Org"), m = await mail(s);
+    await stop(s, "done");
+    const tag = createHash("sha256").update(JSON.stringify([s.env.OPENCADRE_URL, s.env.OPENCADRE_KEY, "claude-code", SESSION, s.project])).digest("hex");
+    writeFileSync(path.join(s.state, `opencadre-identity-retry-${tag}.json`), JSON.stringify({ kind: "throttle", retryAt: Date.now() + 60_000 }));
+    expect(told(await stop(s, `Reply to Sender (${m.ref}): yes`, { stop_hook_active: true }))).toContain("refusing this chat for now");
   });
 });

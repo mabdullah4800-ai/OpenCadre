@@ -16,7 +16,7 @@ import { tmpDir } from "./helpers/tmp.js";
 
 describe("mail.js: one step of the wait loop", () => {
   it("unread mail wakes the chat once, and the loop waits after the newest id", () => {
-    expect(nextStep({ status: 200, body: { messages: [{ id: "m1" }, { id: "m2" }] } })).toEqual({ action: "wake", count: 2, afterId: "m2" });
+    expect(nextStep({ status: 200, body: { messages: [{ id: "m1" }, { id: "m2" }] } })).toEqual({ action: "wake", count: 2, messages: [{ id: "m1" }, { id: "m2" }], afterId: "m2" });
   });
   it("nothing new: wait again", () => expect(nextStep({ status: 200, body: { messages: [] } })).toEqual({ action: "wait" }));
   it("no session for this chat yet (401), or the hub unreachable (0): back off quietly", () => {
@@ -47,7 +47,7 @@ describe("mail.js: one step of the wait loop", () => {
   it("mail not worth a turn: wait on, but after its id, so the hub does not hand it back at once", () => {
     const quiet = [{ id: "m1", priority: "low", body: "numbers are up" }, { id: "m2", priority: "medium", body: "Thanks, got it." }];
     expect(nextStep({ status: 200, body: { messages: quiet } })).toEqual({ action: "wait", afterId: "m2" });
-    expect(nextStep({ status: 200, body: { messages: [...quiet, { id: "m3", priority: "medium", body: "please review" }] } })).toEqual({ action: "wake", count: 1, afterId: "m3" });
+    expect(nextStep({ status: 200, body: { messages: [...quiet, { id: "m3", priority: "medium", body: "please review" }] } })).toMatchObject({ action: "wake", count: 1, messages: [{ id: "m3" }], afterId: "m3" });
   });
   it("its copy of the filter and the reply rule matches scripts/pure-ack.mjs", () => {
     expect(wakeText(1)).toContain(shared.REPLY_RULE);
@@ -66,9 +66,16 @@ describe("mail.js: one step of the wait loop", () => {
  * request not already past it (`afterId`), as the real hub does; `statusFor` overrides the status for a session. */
 async function standInHub({ mailFor = {} as Record<string, Array<{ id: string }>>, statusFor = {} as Record<string, number> } = {}) {
   const seen: Array<{ session: string; project: string | undefined; resolveOnly: string | undefined; probe: string | undefined; query: string }> = [];
+  const consumed: Array<{ session: string; messageIds: string[] }> = [];
   const server = http.createServer((req, res) => {
     const session = String(req.headers["x-opencadre-session"]);
     const url = new URL(req.url!, "http://x");
+    if (url.pathname === "/v1/messages/consume") {
+      let sent = "";
+      req.on("data", (d) => (sent += d));
+      req.on("end", () => { consumed.push({ session, messageIds: JSON.parse(sent).messageIds }); res.writeHead(200, { "content-type": "application/json" }).end("{}"); });
+      return;
+    }
     seen.push({ session, project: req.headers["x-opencadre-project"] as string | undefined, resolveOnly: req.headers["x-opencadre-resolve-only"] as string | undefined, probe: req.headers["x-opencadre-probe"] as string | undefined, query: url.search });
     const status = statusFor[session] ?? 200;
     // PEEK semantics, like the real hub: unread mail stays unread, so every request that is not already past a message
@@ -81,7 +88,7 @@ async function standInHub({ mailFor = {} as Record<string, Array<{ id: string }>
     setTimeout(() => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(status === 200 ? { messages } : { error: "x" })), messages.length ? 0 : 50);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen, close: () => new Promise<void>((r) => { server.closeAllConnections?.(); server.close(() => r()); }) };
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen, consumed, close: () => new Promise<void>((r) => { server.closeAllConnections?.(); server.close(() => r()); }) };
 }
 
 /** A home with this computer's credential and the real helpers the plugin imports (opencadre-config.mjs & co). */
@@ -141,6 +148,25 @@ describe("the plugin: waits on the hub and wakes the chat, once, from the right 
     const url = `${pathToFileURL(path.join(process.cwd(), "scripts", "opencode-plugin", "index.js")).href}?t=${Date.now()}${Math.random()}`;
     return (await import(url)).default as { id: string; setup: (ctx: unknown) => Promise<(() => void) | undefined> };
   }
+
+  it("mail that fits is written whole into the chat, and marked read only once a turn there has ended", async () => {
+    hub = await standInHub({ mailFor: { ses_A: [{ id: "m1", thread_id: "1a2b3c4d-0000", from_agent_name: "Ada", priority: "medium", body: "please rebase" } as { id: string }] } });
+    const plugin = await loadPlugin(await homeWith(hub.url));
+    const a = fakeContext({ directory: process.cwd(), projectId: PROJECT }, { ses_A: PROJECT });
+    cleanups.push((await plugin.setup(a.ctx))!);
+    a.push({ type: "message.updated", properties: { sessionID: "ses_A" } });
+    expect(await until(() => a.synthetic.length === 1)).toBe(true);
+    expect(a.synthetic[0].text).toContain("  > please rebase");
+    expect(a.synthetic[0].text).toContain("don't call get_messages");
+    a.push({ type: "message.updated", properties: { sessionID: "ses_A" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(hub.consumed).toEqual([]);
+    a.push({ type: "session.idle", properties: { sessionID: "ses_A" } });
+    expect(await until(() => hub.consumed.length === 1)).toBe(true);
+    a.push({ type: "session.idle", properties: { sessionID: "ses_A" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(hub.consumed).toEqual([{ session: "ses_A", messageIds: ["m1"] }]);
+  });
 
   it("two instances in one process (same project, two folders): mail wakes the chat exactly once, resolve-only", async () => {
     hub = await standInHub({ mailFor: { ses_A: [{ id: "m1" }] } });

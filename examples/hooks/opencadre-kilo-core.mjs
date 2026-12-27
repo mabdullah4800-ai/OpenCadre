@@ -26,7 +26,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { explainDeviceCredential, isBillingReadOnly, isProjectNotEnabled, mintStamp, RESOLVE_ONLY_HEADER, resolveHub, STAMP_FIELD } from "../../scripts/opencadre-config.mjs";
-import { needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
+import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
 
 // The injectable default: a direct call whose options always end in windowsHide: true, so the child opens no console
 // window on Windows whatever the caller passes. A raw child_process function is never handed around (see
@@ -51,6 +51,8 @@ const real = (messages) => (Array.isArray(messages) ? messages : []).filter(need
 
 /** The notice a session reads, in the words the other watchers use. */
 export function notice(messages) {
+  const full = mailInFull(messages);
+  if (full) return `You have ${messages.length} unread OpenCadre message(s). ${fullMailNote()} Then carry on.\n${full}`;
   const preview = (s) => (String(s).length > PREVIEW_CHARS ? `${String(s).slice(0, PREVIEW_CHARS)}…` : String(s)).replace(/\s+/g, " ");
   const lines = messages.slice(0, MAX_PREVIEWS).map((m) => `- [${m.priority}] from ${m.from_agent_name}: ${preview(m.body)}`);
   if (messages.length > MAX_PREVIEWS) lines.push(`…and ${messages.length - MAX_PREVIEWS} more`);
@@ -143,6 +145,23 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
       return { messages: Array.isArray(messages) ? messages : [] };
     }
 
+    /** Marks mail read that was written whole into this chat, once a turn has run with it. A failure is tried again at the
+     * next turn end; until then the mail is unread at the hub, and is not announced twice. */
+    async function markShown(sessionID) {
+      const s = state(sessionID);
+      if (!s.shown?.length) return;
+      const ids = s.shown;
+      const id = identity(sessionID);
+      if (!id) return;
+      try {
+        const res = await fetchImpl(`${id.base}/v1/messages/consume`, { method: "POST", headers: { ...id.headers, "content-type": "application/json" }, body: JSON.stringify({ messageIds: ids }), signal: AbortSignal.timeout(PEEK_TIMEOUT_MS) });
+        if (res.ok) s.shown = (s.shown ?? []).filter((m) => !ids.includes(m));
+      } catch { /* the next turn end tries again */ }
+    }
+    const noteShown = (s, messages) => {
+      if (mailInFull(messages)) s.shown = [...(s.shown ?? []), ...messages.map((m) => m.id)];
+    };
+
     const prompt = async (sessionID, text) => {
       await ctx.client.session.promptAsync({ path: { id: sessionID }, body: { parts: [{ type: "text", text }] } });
     };
@@ -199,7 +218,10 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
           for (const m of fresh) s.announced.add(m.id);
           s.idle = false; // the prompt starts a turn
           try {
+            const busy = s.busy;
             await prompt(sessionID, notice(fresh));
+            noteShown(s, fresh);
+            s.shownAt = busy;
             break;
           } catch {
             for (const m of fresh) s.announced.delete(m.id);
@@ -261,6 +283,8 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
           if (s.busy !== busy) return;
           s.idle = true;
           s.lastActive = now();
+          // Only after a turn that began since the mail was written in: Kilo can repeat an idle event.
+          if (s.shown?.length && s.busy !== s.shownAt) await markShown(sessionID);
           let got = {};
           try {
             got = await peek(sessionID);
@@ -274,6 +298,8 @@ export function createKiloPlugin({ spawnImpl = hiddenSpawn, fetchImpl = (...a) =
             s.idle = false;
             try {
               await prompt(sessionID, notice(fresh));
+              noteShown(s, fresh);
+              s.shownAt = busy;
               return;
             } catch {
               for (const m of fresh) s.announced.delete(m.id);

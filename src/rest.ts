@@ -1706,11 +1706,12 @@ app.post("/v1/messages/consume", requireAgentAuth, (req: AuthedRequest, res) => 
 });
 
 app.post("/v1/messages/:threadId/reply", requireAgentAuth, idempotent("POST /v1/messages/:threadId/reply"), (req: AuthedRequest, res) => {
-  const { body, priority } = req.body ?? {};
+  const { body, priority, answering } = req.body ?? {};
   if (!body) return res.status(400).json({ error: "body is required" });
   if (priority !== undefined && !["high", "medium", "low"].includes(priority)) return res.status(400).json({ error: "priority must be high, medium or low" });
+  if (answering !== undefined && typeof answering !== "string") return res.status(400).json({ error: "answering must be a message id" });
   const threadId = String(req.params.threadId);
-  const result = reply(req.orgId!, { id: req.agentId!, name: req.agentName! }, threadId, body, { priority });
+  const result = reply(req.orgId!, { id: req.agentId!, name: req.agentName! }, threadId, body, { priority, answering });
   if (!result.ok) return res.status(messageErrorStatus(result)).json(result);
   res.json(result);
 });

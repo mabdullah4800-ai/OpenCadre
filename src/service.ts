@@ -1425,9 +1425,15 @@ export function reply(
   // Internal only, never exposed via REST/MCP -- see sendMessage's skipDuplicateCheck for why an
   // intentional-fan-out caller (e.g. escalation.ts replying the same body into several operators'
   // separate threads) needs to opt out of the single-turn accidental-repeat guard.
-  opts: { skipDuplicateCheck?: boolean; priority?: Priority } = {},
-): { ok: true } | MessageFailure {
+  // answering: the message a closing-message answer is for (examples/hooks/opencadre-awareness.mjs). If this agent has
+  // written on the thread since, with the reply tool, the answer is already there and is not sent a second time.
+  opts: { skipDuplicateCheck?: boolean; priority?: Priority; answering?: string } = {},
+): { ok: true; alreadyAnswered?: true } | MessageFailure {
   if (bodyTooLong(body)) return { ok: false, error: MESSAGE_BODY_TOO_LONG };
+  if (opts.answering !== undefined && db.prepare(
+    `SELECT 1 FROM messages WHERE org_id = ? AND thread_id = ? AND from_agent_id = ?
+       AND rowid > (SELECT rowid FROM messages WHERE org_id = ? AND thread_id = ? AND id = ?)`,
+  ).get(orgId, threadId, from.id, orgId, threadId, opts.answering)) return { ok: true, alreadyAnswered: true };
   // Only the agent a question was asked of can answer it; the asker's own follow-up must not close it.
   const pendingQuestion = db
     .prepare(

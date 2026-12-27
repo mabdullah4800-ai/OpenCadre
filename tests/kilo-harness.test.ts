@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { db } from "../src/db.js";
 import { STAMP_FIELD, stampActive, verifyStamp } from "../scripts/opencadre-config.mjs";
 import {
   childEnv, CLI, computerCredential, enableProject, gitProject, liveSessions, mintDevice, operatorWorkspace, ProxyProcess, runNode, startHub, tempDir, WORD_NAME,
@@ -179,6 +180,11 @@ describe("Kilo Code, installed by connect, against a real hub", { timeout: 120_0
     await event("session.idle", { sessionID: "ses_aaaa" });
     expect(promptedTo("ses_aaaa")).toHaveLength(1);
     expect(promptedTo("ses_aaaa")[0].text).toMatch(/You have 1 unread OpenCadre message\(s\)[\s\S]*kilo, please look/);
+    // Whole, so the chat needs no step to fetch it; unread at the hub until a turn has run with it, not on a repeated idle event.
+    const isRead = () => (db.prepare("SELECT read_at FROM messages WHERE body = 'kilo, please look'").get() as { read_at: string | null }).read_at !== null;
+    expect(promptedTo("ses_aaaa")[0].text).toContain("  > kilo, please look");
+    await event("session.idle", { sessionID: "ses_aaaa" });
+    expect(isRead()).toBe(false);
     await event("session.idle", { sessionID: "ses_bbbb" });
     expect(promptedTo("ses_bbbb")).toEqual([]);
     // The prompted turn runs and ends without reading the mail: it is not announced twice.
@@ -186,6 +192,7 @@ describe("Kilo Code, installed by connect, against a real hub", { timeout: 120_0
     await event("session.idle", { sessionID: "ses_aaaa" });
     await new Promise((r) => setTimeout(r, 300));
     expect(promptedTo("ses_aaaa")).toHaveLength(1);
+    expect(isRead()).toBe(true);
   });
 
   it("IDLE WAKE: an idle session gets ONE prompt when new mail arrives, naming only the new mail", async () => {
