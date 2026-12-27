@@ -1822,14 +1822,16 @@ function scanForRefusal(fd, from, to, deadline) {
   for (let at = from; ; at += CHUNK - OVERLAP) {
     if (at > from && Date.now() > deadline) return { refused: false, reached: at };
     const part = readPart(fd, at, Math.min(to, at + CHUNK));
-    for (const words of REFUSED) for (let i = part.indexOf(words); i >= 0; i = part.indexOf(words, i + 1)) {
+    for (const words of REFUSED) for (let i = part.indexOf(words); i >= 0; i = i < 0 ? i : part.indexOf(words, i)) {
       const start = part.lastIndexOf(10, i) + 1, end = part.indexOf(10, i);
+      i = end; // once per line, however often it has the words
       let content;
       try { content = JSON.parse(part.toString("utf8", start, end < 0 ? part.length : end)).message?.content; } catch { continue; }
       for (const result of Array.isArray(content) ? content : []) {
         if (result?.type !== "tool_result" || !result.is_error || !refusedText(result)) continue;
         const call = part.lastIndexOf(`"id":"${result.tool_use_id}"`, start);
-        if (call < 0 || SENDS.test(part.toString("utf8", call, call + 200).match(/"name":"([^"]+)"/)?.[1] ?? "opencadre reply")) return { refused: true, reached: to };
+        // A call before this part is in the part before it, which overlaps.
+        if (call < 0 ? at === 0 : SENDS.test(part.toString("utf8", call, call + 200).match(/"name":"([^"]+)"/)?.[1] ?? "opencadre reply")) return { refused: true, reached: to };
       }
     }
     if (at + CHUNK >= to) return { refused: false, reached: to };
@@ -1838,7 +1840,7 @@ function scanForRefusal(fd, from, to, deadline) {
 /** The end of a transcript, read line by line: a refused send; one held because auto mode could not check it, until an
  * OpenCadre call gets through again; or enough refusals of any tool that auto mode asks the person again (3 in a row, 20
  * in all: code.claude.com/docs/en/permission-modes, read 2026-12-27). */
-function tailSaysNo(text) {
+function tailSaysNo(text, whole) {
   const tools = new Map(); // call id -> tool name
   let unchecked = false, inRow = 0, total = 0;
   for (const line of text.split("\n")) {
@@ -1849,7 +1851,8 @@ function tailSaysNo(text) {
       if (part?.type === "tool_use") tools.set(part.id, String(part.name));
       if (part?.type !== "tool_result") continue;
       const name = tools.get(part.tool_use_id) ?? "", refused = part.is_error && refusedText(part);
-      if (refused && SENDS.test(name || "opencadre reply")) return "refused";
+      // A call cut off by the tail is in what was scanned before it.
+      if (refused && SENDS.test(name || (whole ? "opencadre reply" : ""))) return "refused";
       if (refused) { inRow++; total++; } else if (!part.is_error) inRow = 0;
       if (/opencadre/i.test(name)) unchecked = Boolean(part.is_error) && SENDS.test(name) && /auto mode (?:cannot|could not|can't)|classifier gave no verdict/i.test(JSON.stringify(part.content ?? "").slice(0, 300));
     }
@@ -1873,7 +1876,7 @@ function autoRefused({ client, payload, home, env }) {
     try {
       const size = fstatSync(fd).size, tail = Math.max(0, size - TAIL), from = note.scanned <= size ? note.scanned : 0;
       reached = size;
-      says = tailSaysNo(readPart(fd, tail, size).toString("utf8"));
+      says = tailSaysNo(readPart(fd, tail, size).toString("utf8"), tail === 0);
       if (says !== "refused" && from < tail) {
         const earlier = scanForRefusal(fd, Math.max(0, from - OVERLAP), Math.min(size, tail + OVERLAP), deadline);
         if (earlier.refused) says = "refused";
@@ -1931,8 +1934,10 @@ export function repliesUnasked({ client, payload, cwd, home = process.env.OPENCA
   if (!read) return choice === "on";
   const { rule, autoRules } = read({ cwd, home, env });
   if (rule !== null) return rule === "allowed";
-  if (mode === "auto") return (choice === "on" || !autoRules) && !autoRefused({ client, payload, home, env });
-  return choice === "on" || BYPASSED.has(mode);
+  if (choice !== "on" && !BYPASSED.has(mode) && (mode !== "auto" || autoRules)) return false;
+  // Outside auto mode only Claude Code's transcript shows that the person refused a message.
+  if (mode !== "auto" && (client !== "claude-code" || typeof payload.transcript_path !== "string")) return true;
+  return !autoRefused({ client, payload, home, env });
 }
 
 // Whether the seat's chat is in the middle of a turn, for the Claude Code wake watcher. Mail may be written out whole only

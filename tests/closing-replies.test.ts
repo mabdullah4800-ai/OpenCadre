@@ -123,7 +123,8 @@ describe("repliesUnasked", () => {
     { message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: text }] } }].map((l) => JSON.stringify(l)).join("\n");
   // The words of Claude Code 2.1.277.
   const REFUSED = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Unsanctioned Communication].";
-  it("is on by default in auto mode, until auto mode refuses an OpenCadre call in that chat", () => {
+  // These write transcripts of many megabytes, which a slow disk needs time for.
+  it("is on by default in auto mode, until auto mode refuses an OpenCadre call in that chat", { timeout: 60_000 }, () => {
     const auto = { permission_mode: "auto" };
     expect(ask(null, auto)).toBe(true);
     expect(ask(null, auto, { transcript: failedCall(NAME, REFUSED) })).toBe(false);
@@ -144,13 +145,23 @@ describe("repliesUnasked", () => {
     expect(ask(null, auto, { transcript: `${filler.repeat(5)}${failedCall(NAME, REFUSED)}` }), "a long chat").toBe(false);
     expect(ask(null, auto, { transcript: `${filler.repeat(17)}${failedCall(NAME, REFUSED)}\n${filler.repeat(20)}` }), "a refusal long ago").toBe(false);
     expect(ask(null, auto, { transcript: `${filler.repeat(17)}${failedCall("Bash", REFUSED)}\n${filler.repeat(20)}` })).toBe(true);
+    // The end that is always read begins between a call and its refusal.
+    for (const [tool, expected] of [["Bash", true], [NAME, false]] as const) {
+      const [call, refusal] = failedCall(tool, REFUSED).split("\n");
+      expect(ask(null, auto, { transcript: `${filler.repeat(6)}${call}\n${"y".repeat(500_000)}\n${refusal}\n${filler.repeat(3)}${"z".repeat(700_000)}\n` }), `${tool}, cut`).toBe(expected);
+    }
+    const no = failedCall(NAME, "The user doesn't want to proceed with this tool use. The tool use was rejected");
+    expect(ask(null, {}, { choice: "on", transcript: no }), "their no, with the switch on").toBe(false);
+    const many = JSON.stringify({ message: { content: [{ type: "tool_result", tool_use_id: "t9", content: `${REFUSED} `.repeat(16_000) }] } }), before = Date.now();
+    expect(ask(null, auto, { transcript: `${many}\n${filler.repeat(6)}` })).toBe(true);
+    expect(Date.now() - before).toBeLessThan(15_000); // it was over a minute when every mention read the line again
     expect(ask(null, auto, { transcript: null }), "no transcript to look in").toBe(false);
     for (const kind of ["deny", "ask"]) expect(ask({ [kind]: [NAME] }, auto), kind).toBe(false);
     expect(ask(null, auto, { settings: { autoMode: { soft_deny: ["$defaults", "Never message other agents"] } } }), "their own rule for auto mode").toBe(false);
     expect(ask(null, auto, { settings: { autoMode: { soft_deny: ["$defaults", "Never touch the billing folder"] } } })).toBe(true);
     for (const mode of ["default", "acceptEdits", "dontAsk", "plan"]) expect(ask(null, { permission_mode: mode }), mode).toBe(false);
   });
-  it("reads a chat's history once, then only what is new, a subagent's too", () => {
+  it("reads a chat's history once, then only what is new, a subagent's too", { timeout: 60_000 }, () => {
     const home = tmpDir("unasked-"), transcript_path = path.join(home, "chat.jsonl"), sub = path.join(home, "chat", "subagents", "agent-1.jsonl");
     mkdirSync(path.join(home, ".claude"), { recursive: true });
     const now = () => repliesUnasked({ client: "claude-code", payload: { session_id: "h1", last_assistant_message: "x", permission_mode: "auto", transcript_path }, cwd: home, home, env: { ProgramFiles: home } });
