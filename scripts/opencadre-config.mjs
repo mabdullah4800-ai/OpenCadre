@@ -25,7 +25,7 @@
 // the proxy, the connect-time join and the explicit session commands create, with `create: true`.
 //
 // Never log the returned key or credential.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
@@ -1709,7 +1709,7 @@ export function forgetPendingMail(dir, seat, session, { all = false } = {}) {
 
 // Answering mail in the closing message instead of with a `reply` call saves a step, and a step sends the whole chat to its
 // model again. But the hook then sends what a tool call would have, and a coding tool may ask its person before that
-// call. So it is offered only where the person already lets this chat reply unasked, and never against a rule of theirs.
+// call. So it is offered only where the call would run unasked, and never against a rule of theirs.
 const REPLY_TOOLS = ["mcp__opencadre-session", "mcp__opencadre"].flatMap((server) => [server, `${server}__reply`]);
 /** Whether a Claude Code permission rule covers OpenCadre's reply tool: its server, the tool, or a pattern with *. */
 const coversReply = (rule) => {
@@ -1738,30 +1738,100 @@ function foldersAbove(project) {
     if (up === dir) return folders;
   }
 }
-/** What Claude Code's settings files say about the reply tool: "against", "allowed", or null for nothing. */
+/** What settings files say about the reply tool. `rule`: "against", "allowed", or null for nothing. `autoRules`: the person
+ * gave auto mode rules of their own that may be about messages. `above`: files whose allow rules don't count here. */
+function replyRule({ managed, own, above = [] }) {
+  const has = (files, kind, covers) => files.some((s) => Array.isArray(s?.permissions?.[kind]) && s.permissions[kind].some(covers));
+  const all = [...managed, ...own, ...above];
+  const autoRules = all.some((s) => ["soft_deny", "hard_deny"].some((kind) => /opencadre|mcp|agent|messag|repl(?:y|ies)|\bsend/i.test(JSON.stringify(s?.autoMode?.[kind] ?? ""))) || /opencadre|mcp|agent|messag|repl(?:y|ies)|\bsend/i.test(JSON.stringify(s?.permissions?.autoMode ?? "")));
+  const excluded = all.some((s) => Array.isArray(s?.tools?.exclude) && s.tools.exclude.some(coversReply)); // Qwen Code's older key
+  if (all.includes(null) || excluded || has(all, "deny", coversReply) || has(all, "ask", coversReply)) return { rule: "against", autoRules };
+  const managedOnly = managed.some((s) => s.allowManagedPermissionRulesOnly === true);
+  if (has(managedOnly ? managed : [...managed, ...own], "allow", allowsReply)) return { rule: "allowed", autoRules };
+  return { rule: managedOnly ? "against" : null, autoRules };
+}
+const inFolder = (dir, folder) => ["settings.json", "settings.local.json"].map((name) => readSettings(join(dir, folder, name)));
 function claudeReplyRule({ cwd, home, env }) {
   const managedDir = process.platform === "win32" ? join(env.ProgramFiles || "C:\\Program Files", "ClaudeCode") : process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
   let dropIns = [];
   try { dropIns = readdirSync(join(managedDir, "managed-settings.d")).filter((name) => name.endsWith(".json")); } catch { /* none */ }
-  const managed = ["managed-settings.json", ...dropIns.map((name) => join("managed-settings.d", name))].map((name) => readSettings(join(managedDir, name)));
   const project = env.CLAUDE_PROJECT_DIR || cwd;
-  const inFolder = (dir) => ["settings.json", "settings.local.json"].map((name) => readSettings(join(dir, ".claude", name)));
-  const own = [readSettings(join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json")), ...(project ? inFolder(project) : [])];
-  const above = project ? foldersAbove(project).slice(1).flatMap(inFolder) : [];
-  const has = (files, kind, covers) => files.some((s) => Array.isArray(s?.permissions?.[kind]) && s.permissions[kind].some(covers));
-  const all = [...managed, ...own, ...above];
-  if (all.includes(null) || has(all, "deny", coversReply) || has(all, "ask", coversReply)) return "against";
-  const managedOnly = managed.some((s) => s.allowManagedPermissionRulesOnly === true);
-  if (has(managedOnly ? managed : [...managed, ...own], "allow", allowsReply)) return "allowed";
-  return managedOnly ? "against" : null;
+  return replyRule({
+    managed: ["managed-settings.json", ...dropIns.map((name) => join("managed-settings.d", name))].map((name) => readSettings(join(managedDir, name))),
+    own: [readSettings(join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), "settings.json")), ...(project ? inFolder(project, ".claude") : [])],
+    above: project ? foldersAbove(project).slice(1).flatMap((dir) => inFolder(dir, ".claude")) : [],
+  });
 }
-/** Codex's rules per connected tool, which this file does not try to work out. `any`: there is one at all; `against`: one
- * in an OpenCadre section that asks before a tool or blocks it. */
-function codexToolRules({ home, env }) {
-  const text = readText(join(codexHome(home, env), "config.toml"));
-  const ours = text.split(/^(?=\s*\[)/m).filter((part) => /^\s*\[\s*mcp_servers\.["']?opencadre/.test(part)).join("\n");
-  return { any: /\b(?:default_tools_approval_mode|approval_mode|disabled_tools|enabled_tools)\b/.test(text),
+/** Qwen Code keeps Claude Code's kind of rules in its own files. A file with comments in it counts as unreadable. */
+function qwenReplyRule({ cwd, home, env }) {
+  const systemDir = process.platform === "win32" ? join(env.ProgramData || "C:\\ProgramData", "qwen-code") : process.platform === "darwin" ? "/Library/Application Support/QwenCode" : "/etc/qwen-code";
+  return replyRule({
+    managed: [env.QWEN_CODE_SYSTEM_SETTINGS_PATH || join(systemDir, "settings.json"), join(systemDir, "system-defaults.json")].map(readSettings),
+    own: [readSettings(join(home, ".qwen", "settings.json")), ...(cwd ? inFolder(cwd, ".qwen") : [])],
+    above: cwd ? foldersAbove(cwd).slice(1).flatMap((dir) => inFolder(dir, ".qwen")) : [],
+  });
+}
+/** Grok reads its rules from config.toml, and may also follow Claude Code's. Its rules are not worked out here: one that
+ * denies or asks and could be about connected tools counts as against. */
+function grokReplyRule({ cwd, home, env }) {
+  const text = [grokHome(home, env), ...(cwd ? foldersAbove(cwd).map((dir) => join(dir, ".grok")) : [])].map((dir) => readText(join(dir, "config.toml"))).join("\n");
+  const rules = text.split(/^(?=\s*\[)/m).filter((part) => /^\s*\[+\s*permission/.test(part)).join("\n");
+  const own = /\b(?:deny|ask)\b/i.test(rules) && /mcp|opencadre|tool\s*=\s*["']\*/i.test(rules);
+  return own || claudeReplyRule({ cwd, home, env }).rule === "against" ? "against" : null;
+}
+/** Codex's rules per connected tool. `any`: there is one that is not plainly another server's; `against`: one in an
+ * OpenCadre section that asks before a tool or blocks it. */
+function codexToolRules({ cwd, home, env }) {
+  const files = [codexHome(home, env), ...(cwd ? foldersAbove(cwd).map((dir) => join(dir, ".codex")) : [])].flatMap((dir) => [join(dir, "config.toml"), join(dir, "managed_config.toml")]);
+  const parts = files.map(readText).join("\n").split(/^(?=\s*\[)/m);
+  const server = (part) => part.match(/^\s*\[\s*mcp_servers\.["']?([\w-]+)/)?.[1];
+  const ours = parts.filter((part) => server(part)?.startsWith("opencadre")).join("\n");
+  const rest = parts.filter((part) => !server(part) || server(part).startsWith("opencadre")).join("\n");
+  // An organization can have every call reviewed (requirements.toml).
+  const required = [codexHome(home, env), process.platform === "win32" ? join(env.ProgramData || "C:\\ProgramData", "OpenAI", "Codex") : "/etc/codex"].map((dir) => readText(join(dir, "requirements.toml"))).join("\n");
+  return { any: /\b(?:default_tools_approval_mode|approval_mode|disabled_tools|enabled_tools)\b/.test(rest) || /auto_review|approvals_reviewer|mcp_servers/.test(required),
     against: /approval_mode\s*=\s*["'](?:prompt|writes)["']|\b(?:disabled_tools|enabled_tools)\b/.test(ours) };
+}
+// In auto mode a model reviews each tool call instead of the person. If it refused an OpenCadre call in this chat, the chat
+// must not send the same words another way, so closing answers stay off there. Qwen Code and Grok tell a hook
+// (PermissionDenied); Claude Code writes the refusal in the chat's transcript, which also covers installs without that hook.
+const refusalNote = ({ client, session, home }) => join(home, ".opencadre", "state", `auto-refused-${createHash("sha256").update(JSON.stringify([client, session])).digest("hex").slice(0, 24)}`);
+export function noteAutoRefused({ client, session, home = process.env.OPENCADRE_HOOK_HOME || homedir() }) {
+  const file = refusalNote({ client, session, home });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, "", { mode: 0o600 });
+}
+const TRANSCRIPT_TAIL = 4_000_000;
+/** Whether auto mode refused one of OpenCadre's tools in this chat. True when that can't be told. */
+function autoRefused({ client, payload, home, env }) {
+  if (client !== "claude-code") {
+    const hooks = client === "qwen" ? join(home, ".qwen", "settings.json") : join(grokHome(home, env), "hooks", "opencadre.json");
+    return !readText(hooks).includes("PermissionDenied") || existsSync(refusalNote({ client, session: payload.session_id ?? payload.sessionId, home }));
+  }
+  let tail;
+  try {
+    const fd = openSync(payload.transcript_path, "r");
+    try {
+      const size = fstatSync(fd).size, start = Math.max(0, size - TRANSCRIPT_TAIL), buffer = Buffer.alloc(size - start);
+      tail = buffer.toString("utf8", 0, readSync(fd, buffer, 0, buffer.length, start));
+    } finally { closeSync(fd); }
+  } catch { return true; }
+  if (!/auto mode|classifier/i.test(tail)) return false;
+  const tools = new Map(); // call id -> tool name
+  let unchecked = false; // the last OpenCadre call was held because auto mode could not check it
+  for (const line of tail.split("\n")) {
+    if (!line.includes('"tool_use"') && !line.includes('"tool_result"')) continue;
+    let content;
+    try { content = JSON.parse(line).message?.content; } catch { continue; /* cut by the tail, or being written */ }
+    for (const part of Array.isArray(content) ? content : []) {
+      if (part?.type === "tool_use") tools.set(part.id, String(part.name));
+      if (part?.type !== "tool_result" || !/opencadre/i.test(tools.get(part.tool_use_id) ?? (part.is_error ? "opencadre" : ""))) continue;
+      const text = part.is_error ? JSON.stringify(part.content ?? "").slice(0, 300) : "";
+      if (/denied by .{0,40}auto mode|blocked by .{0,20}classifier/i.test(text)) return true;
+      unchecked = /auto mode (?:cannot|could not|can't)|classifier gave no verdict/i.test(text);
+    }
+  }
+  return unchecked;
 }
 /** The offers to note for mail shown in full: { threadId: id of the newest message on it }. The hub lists oldest first. */
 export const offersFor = (messages) => Object.fromEntries(messages.map((m) => [m.thread_id, m.id]));
@@ -1776,26 +1846,30 @@ export function closingText(payload) {
   if (typeof grok === "string" && typeof payload.last_assistant_message !== "string") return grok.length < GROK_CLOSING_CHARS ? grok : null;
   return [payload?.last_assistant_message, payload?.prompt_response, payload?.response_text, payload?.closing_message].find((t) => typeof t === "string") ?? null;
 }
-/** Whether this chat may answer in its closing message. ~/.opencadre/closing-replies holds the person's own choice, `on` or
- * `off`. Without it: Claude Code when its permission rules allow OpenCadre's reply tool or it runs with permissions
- * bypassed, and Codex when it runs with them bypassed and has no rules per tool. Rules it cannot see (set by an
- * organization's server or the registry, on the command line, or for one session) don't count: docs/usage.md says so, and
- * `off` is the answer. `payload`: an end-of-turn hook's, which must carry the closing message. */
+const BYPASSED = new Set(["bypassPermissions", "yolo", "always-approve"]);
+/** Whether this chat may answer in its closing message: where a `reply` call would run without asking the person.
+ * ~/.opencadre/closing-replies holds their own choice, `on` or `off`. Without it: Claude Code, Qwen Code and Grok in auto
+ * mode or with permissions bypassed, Claude Code also where its rules allow the reply tool, and Codex, which asks before a
+ * connected tool only when the tool says it is destructive or open-world (reply says neither) or a rule says so. A rule
+ * against it, or a refusal by auto mode in this chat, always wins. Rules it cannot see (set by an organization's server or
+ * the registry, on the command line, or for one session) don't count: docs/usage.md says so, and `off` is the answer.
+ * `payload`: an end-of-turn hook's, which must carry the closing message. */
 export function repliesUnasked({ client, payload, cwd, home = process.env.OPENCADRE_HOOK_HOME || homedir(), env = process.env } = {}) {
-  if (typeof client !== "string" || closingText(payload) === null || (payload.permission_mode ?? payload.permissionMode) === "plan") return false;
+  const mode = payload?.permission_mode ?? payload?.permissionMode;
+  if (typeof client !== "string" || closingText(payload) === null || mode === "plan") return false;
   let choice = null;
   try { choice = readFileSync(join(home, ".opencadre", "closing-replies"), "latin1").replace(/[^a-z]/gi, "").toLowerCase(); } catch { /* no choice made */ }
   if (choice !== null && choice !== "on") return false;
-  const bypassed = payload.permission_mode === "bypassPermissions";
-  if (client === "claude-code") {
-    const rule = claudeReplyRule({ cwd, home, env });
-    return rule !== "against" && (rule === "allowed" || bypassed || choice === "on");
-  }
   if (client === "codex") {
-    const rules = codexToolRules({ home, env });
-    return !rules.against && (choice === "on" || (bypassed && !rules.any));
+    const rules = codexToolRules({ cwd, home, env });
+    return !rules.against && (choice === "on" || !rules.any);
   }
-  return choice === "on";
+  const read = { "claude-code": claudeReplyRule, qwen: qwenReplyRule, grok: (at) => ({ rule: grokReplyRule(at), autoRules: false }) }[client];
+  if (!read) return choice === "on";
+  const { rule, autoRules } = read({ cwd, home, env });
+  if (rule !== null) return rule === "allowed";
+  if (mode === "auto") return (choice === "on" || !autoRules) && !autoRefused({ client, payload, home, env });
+  return choice === "on" || BYPASSED.has(mode);
 }
 
 // Whether the seat's chat is in the middle of a turn, for the Claude Code wake watcher. Mail may be written out whole only

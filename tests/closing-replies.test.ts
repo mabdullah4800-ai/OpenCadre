@@ -103,7 +103,7 @@ describe("closingReplies", () => {
 });
 
 describe("repliesUnasked", () => {
-  const ask = (rules: object | string | null, payload: object = {}, more: { choice?: string; client?: string; local?: object; above?: object; managed?: object; codex?: string } = {}) => {
+  const ask = (rules: object | string | null, payload: object = {}, more: { choice?: string; client?: string; local?: object; above?: object; managed?: object; codex?: string; settings?: object; files?: Record<string, string>; transcript?: string | null } = {}) => {
     const home = tmpDir("unasked-"), repo = tmpDir("unasked-project-"), cwd = path.join(repo, "sub");
     if (more.above) { mkdirSync(path.join(repo, ".claude"), { recursive: true }); writeFileSync(path.join(repo, ".claude", "settings.local.json"), JSON.stringify({ permissions: more.above })); }
     if (more.managed) { mkdirSync(path.join(home, "none", "ClaudeCode"), { recursive: true }); writeFileSync(path.join(home, "none", "ClaudeCode", "managed-settings.json"), JSON.stringify(more.managed)); }
@@ -112,11 +112,55 @@ describe("repliesUnasked", () => {
     if (more.local) writeFileSync(path.join(cwd, ".claude", "settings.local.json"), JSON.stringify({ permissions: more.local }));
     if (more.codex) { mkdirSync(path.join(home, ".codex")); writeFileSync(path.join(home, ".codex", "config.toml"), more.codex); }
     if (more.choice) writeFileSync(path.join(home, ".opencadre", "closing-replies"), more.choice);
-    return repliesUnasked({ client: more.client ?? "claude-code", payload: { last_assistant_message: "x", permission_mode: "default", ...payload }, cwd, home, env: { ProgramFiles: path.join(home, "none") } });
+    if (more.settings) writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify(more.settings));
+    for (const [name, text] of Object.entries(more.files ?? {})) { mkdirSync(path.dirname(path.join(home, name)), { recursive: true }); writeFileSync(path.join(home, name), text); }
+    const transcript_path = path.join(home, "chat.jsonl");
+    if (more.transcript !== null) writeFileSync(transcript_path, more.transcript ?? "");
+    return repliesUnasked({ client: more.client ?? "claude-code", payload: { last_assistant_message: "x", permission_mode: "default", transcript_path, ...payload }, cwd, home, env: { ProgramFiles: path.join(home, "none"), ProgramData: path.join(home, "none") } });
   };
+  /** A transcript in which a call of `tool` failed with `text`. */
+  const failedCall = (tool: string, text: string) => [{ message: { content: [{ type: "tool_use", id: "t1", name: tool, input: {} }] } },
+    { message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: true, content: text }] } }].map((l) => JSON.stringify(l)).join("\n");
+  // The words of Claude Code 2.1.277.
+  const REFUSED = "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Unsanctioned Communication].";
+  it("is on by default in auto mode, until auto mode refuses an OpenCadre call in that chat", () => {
+    const auto = { permission_mode: "auto" };
+    expect(ask(null, auto)).toBe(true);
+    expect(ask(null, auto, { transcript: failedCall(NAME, REFUSED) })).toBe(false);
+    expect(ask(null, auto, { transcript: failedCall(NAME, REFUSED), choice: "on" })).toBe(false);
+    expect(ask(null, auto, { transcript: failedCall("Bash", REFUSED) }), "another tool's refusal").toBe(true);
+    expect(ask(null, auto, { transcript: failedCall(NAME, "HTTP 402: plan lapsed. The auto mode page has more.") }), "another failure").toBe(true);
+    // Held because auto mode could not check it: off until an OpenCadre call gets through again.
+    const held = failedCall(NAME, "claude-sonnet-5 is temporarily unavailable, so auto mode cannot determine the safety of this right now.");
+    const passed = [{ type: "tool_use", id: "t3", name: NAME, input: {} }, { type: "tool_result", tool_use_id: "t3", content: "Reply sent." }].map((c) => JSON.stringify({ message: { content: [c] } })).join("\n");
+    expect(ask(null, auto, { transcript: held })).toBe(false);
+    expect(ask(null, auto, { transcript: `${held}\n${passed}` })).toBe(true);
+    expect(ask(null, auto, { transcript: `${failedCall(NAME, REFUSED)}\n${passed}` }), "a refusal stands").toBe(false);
+    const quoted = JSON.stringify({ message: { content: [{ type: "tool_result", tool_use_id: "t2", content: REFUSED }] } });
+    expect(ask(null, auto, { transcript: quoted }), "the words in a file it read").toBe(true);
+    expect(ask(null, auto, { transcript: `${"x".repeat(5_000_000)}\n${failedCall(NAME, REFUSED)}` }), "a long chat").toBe(false);
+    expect(ask(null, auto, { transcript: null }), "no transcript to look in").toBe(false);
+    for (const kind of ["deny", "ask"]) expect(ask({ [kind]: [NAME] }, auto), kind).toBe(false);
+    expect(ask(null, auto, { settings: { autoMode: { soft_deny: ["$defaults", "Never message other agents"] } } }), "their own rule for auto mode").toBe(false);
+    expect(ask(null, auto, { settings: { autoMode: { soft_deny: ["$defaults", "Never touch the billing folder"] } } })).toBe(true);
+    for (const mode of ["default", "acceptEdits", "dontAsk", "plan"]) expect(ask(null, { permission_mode: mode }), mode).toBe(false);
+  });
+  it("Qwen Code and Grok: the same, with their own rules and their own word for a refusal", () => {
+    const watched = JSON.stringify({ hooks: { PermissionDenied: [] } });
+    const qwen = (mode: string, settings: object = {}) => ask(null, { permission_mode: mode }, { client: "qwen", files: { ".qwen/settings.json": JSON.stringify({ hooks: { PermissionDenied: [] }, ...settings }) } });
+    for (const mode of ["auto", "yolo"]) expect(qwen(mode), mode).toBe(true);
+    for (const mode of ["default", "auto_edit", "plan"]) expect(qwen(mode), mode).toBe(false);
+    expect(qwen("yolo", { permissions: { ask: ["mcp__opencadre-session"] } })).toBe(false);
+    expect(qwen("yolo", { tools: { exclude: [NAME] } })).toBe(false);
+    expect(ask(null, { permission_mode: "auto" }, { client: "qwen" }), "an install that can't hear of a refusal").toBe(false);
+    const grok = (mode: string, config = "") => ask(null, { permission_mode: undefined, permissionMode: mode }, { client: "grok", files: { ".grok/hooks/opencadre.json": watched, ".grok/config.toml": config } });
+    for (const mode of ["auto", "always-approve", "bypassPermissions"]) expect(grok(mode), mode).toBe(true);
+    expect(grok("default")).toBe(false);
+    expect(grok("auto", '[permission]\nrules = [\n { action = "deny", tool = "MCPTool" },\n]')).toBe(false);
+    expect(grok("auto", '[permission]\nrules = [\n { action = "deny", tool = "bash", pattern = "rm -rf *" },\n]')).toBe(true);
+  });
   it("follows the person's Claude Code rules", () => {
     expect(ask(null)).toBe(false);
-    expect(ask(null, { permission_mode: "auto" })).toBe(false);
     for (const rule of ["mcp__opencadre-session", "mcp__opencadre-session__*", NAME, "mcp__opencadre__reply"]) expect(ask({ allow: [rule] }), rule).toBe(true);
     for (const rule of ["mcp__opencadre-session__get_messages", "Bash", "mcp__other__reply", "mcp__opencadrex__reply", "mcp__*", "*", 7, "mcp__opencadre-session__reply(priority:low)"]) expect(ask({ allow: [rule] }), String(rule)).toBe(false);
     expect(ask(null, {}, { local: { allow: [NAME] } })).toBe(true);
@@ -149,7 +193,11 @@ describe("repliesUnasked", () => {
     expect(ask(null, { last_assistant_message: undefined }, { choice: "on" })).toBe(false);
     for (const choice of ["off", "nonsense"]) expect(ask({ allow: [NAME] }, {}, { choice })).toBe(false);
     expect(ask(null, { permission_mode: "bypassPermissions" }, { client: "codex" })).toBe(true);
-    expect(ask(null, {}, { client: "codex" })).toBe(false);
+    // Codex asks before a connected tool only when the tool's own hints or a rule say so (its core/src/mcp_tool_call.rs).
+    expect(ask(null, {}, { client: "codex" })).toBe(true);
+    expect(ask(null, {}, { client: "codex", codex: '[mcp_servers.other]\ndefault_tools_approval_mode = "prompt"\n' })).toBe(true);
+    expect(ask(null, {}, { client: "codex", codex: 'mcp_servers = { opencadre = { default_tools_approval_mode = "prompt" } }\n' })).toBe(false);
+    expect(ask(null, {}, { client: "codex", files: { ".codex/requirements.toml": 'allowed_approvals_reviewers = ["auto_review"]\n' } })).toBe(false);
     expect(ask(null, { permission_mode: "bypassPermissions" }, { client: "codex", codex: '[mcp_servers.opencadre.tools.reply]\napproval_mode = "prompt"\n' })).toBe(false);
     expect(ask(null, {}, { client: "codex", choice: "on", codex: '[mcp_servers.opencadre]\ndisabled_tools = ["reply"]\n' })).toBe(false);
     expect(ask(null, {}, { client: "codex", choice: "on", codex: '[mcp_servers.other]\ndisabled_tools = ["x"]\n' })).toBe(true);
@@ -179,8 +227,29 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     expect(answers(s)).toEqual(["yes"]);
   });
 
-  // Each tool's own end-of-turn input, as its vendor documents it (closingText). None but Claude Code and Codex says enough
-  // about its permissions, so these need the person's switch.
+  it("a refusal Qwen Code or Grok reports turns it off for that chat only", async () => {
+    await Promise.all(([["qwen", ".qwen/settings.json", { hook_event_name: "PermissionDenied", tool_name: NAME }], ["grok", ".grok/hooks/opencadre.json", { hook_event_name: "permission_denied", hookEventName: "permission_denied", toolName: "opencadre-session__reply" }]] as const).map(async ([client, file, denied]) => {
+      const s = setup(`Closing Refused ${client} Org`, null);
+      mkdirSync(path.dirname(path.join(s.home, file)), { recursive: true }); writeFileSync(path.join(s.home, file), '{"hooks":{"PermissionDenied":[]}}');
+      await mail(s);
+      const end = (session: string) => run(s, HOOK, ["--client", client], { session_id: session, permission_mode: "auto", permissionMode: "auto", last_assistant_message: "done", reason: "end_turn" });
+      expect((await run(s, HOOK, ["--client", client], { permission_mode: "auto", ...denied })).out).toBe("");
+      expect((await end(SESSION)).out, client).not.toContain("Reply to NAME (THREAD)");
+      await mail(s, "and the docs?");
+      expect((await end("chat-2")).out, client).toContain("Reply to NAME (THREAD)");
+    }));
+  });
+
+  it("works in auto mode with nothing set", async () => {
+    const s = setup("Closing Auto Org", null), m = await mail(s), transcript_path = path.join(s.home, "chat.jsonl");
+    writeFileSync(transcript_path, "");
+    const auto = (text: string, extra: object = {}) => stop(s, text, { permission_mode: "auto", transcript_path, ...extra });
+    expect(told(await auto("done"))).toContain("Reply to NAME (THREAD)");
+    expect((await auto(`Reply to Sender (${m.ref}): yes`, { stop_hook_active: true })).out).toBe("");
+    expect(answers(s)).toEqual(["yes"]);
+  });
+
+  // Each tool's own end-of-turn input, as its vendor documents it (closingText).
   const ends: Record<string, (text: string, active: boolean) => object> = {
     gemini: (text, active) => ({ hook_event_name: "AfterAgent", prompt_response: text, stop_hook_active: active }),
     qwen: (text, active) => ({ last_assistant_message: text, permission_mode: "yolo", stop_hook_active: active }),
@@ -199,8 +268,8 @@ describe("answers in the closing message", { timeout: SPAWN_TEST_TIMEOUT_MS }, (
     expect(getMessages(s.orgId, s.me.id, undefined, { peek: true })).toEqual([]);
   });
 
-  it("without the switch those tools are told to use the reply tool", async () => {
-    const out = await Promise.all(Object.keys(ends).map(async (client) => {
+  it("without the switch, a tool that doesn't say how it is allowed to work is told to use the reply tool", async () => {
+    const out = await Promise.all(["gemini", "goose", "vibe"].map(async (client) => {
       const s = setup(`Closing Off ${client} Org`, null);
       await mail(s);
       return (await run(s, HOOK, ["--client", client], { permission_mode: undefined, last_assistant_message: undefined, ...ends[client]("done", false) })).out;

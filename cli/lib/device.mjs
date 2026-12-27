@@ -358,6 +358,8 @@ export function planGrokHooks({ home, awarenessPath, gatePath, env = process.env
     PreToolUse: [{ matcher: "^(run_terminal_command|monitor)$", hooks: [run(gatePath, 600)] }],
     PostToolUse: [{ hooks: [run(awarenessPath, 15)] }],
     Stop: [{ hooks: [run(awarenessPath, 30)] }],
+    // A call auto mode refused must not go out in the closing message instead (docs/usage.md).
+    PermissionDenied: [{ matcher: "opencadre", hooks: [run(awarenessPath, 15)] }],
   };
   return { file, before: readText(file), after: `${JSON.stringify({ hooks }, null, 2)}\n` };
 }

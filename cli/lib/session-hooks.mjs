@@ -296,6 +296,8 @@ export function planSessionHooks({ home, client, awarenessPath, wakePath, usageP
     // Qwen Code: mail at the end of a turn only. Its async hooks feed context, they cannot start a turn, so an idle
     // Qwen session cannot be woken and no watcher is installed for it.
     Stop: { handlers: client === "claude-code" ? [awareness, wake] : client === "qwen" ? [awareness] : [awareness, ...(usage ? [usage] : []), ...(codexWake ? [codexWake] : [])] },
+    // A call auto mode refused must not go out in the closing message instead (docs/usage.md).
+    ...(client === "qwen" && { PermissionDenied: { matcher: "mcp__opencadre.*", handlers: [awareness] } }),
     ...((gate || stamp) && { PreToolUse: { matcher: toolMatcher(shellTool), handlers: [...(gate ? [gate] : []), ...(stamp ? [stamp] : [])] } }),
   };
 
