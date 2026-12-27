@@ -1,0 +1,309 @@
+[
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "AGENTS.md and AGENTS.override.md",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "AGENTS.md and CLAUDE.local.md",
+  "received": [
+   "CLAUDE.local.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "AGENTS.md only",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "AGENTS.md only (telemetry off)",
+  "received": [],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "both files",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "both files (read-both setting under agents-md@builtin)",
+  "received": [
+   "AGENTS.md",
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "both files (read-both setting under cc-plugin-agents-md@builtin)",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "both, CLAUDE.md imports @AGENTS.md",
+  "received": [
+   "AGENTS.md",
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "CLAUDE.md only",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "root AGENTS.md, started in a subfolder with CLAUDE.md",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "root AGENTS.md, started in an empty subfolder",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.277",
+  "case": "root CLAUDE.md, started in a subfolder with AGENTS.md",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "AGENTS.md and AGENTS.override.md",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "AGENTS.md and CLAUDE.local.md",
+  "received": [
+   "CLAUDE.local.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "AGENTS.md only",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "AGENTS.md only (telemetry off)",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "both files",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "both files (read-both setting under agents-md@builtin)",
+  "received": [
+   "AGENTS.md",
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "both files (read-both setting under cc-plugin-agents-md@builtin)",
+  "received": [
+   "AGENTS.md",
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "both, CLAUDE.md imports @AGENTS.md",
+  "received": [
+   "AGENTS.md",
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "CLAUDE.md only",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "root AGENTS.md, started in a subfolder with CLAUDE.md",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "root AGENTS.md, started in an empty subfolder",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Claude Code 2.1.358",
+  "case": "root CLAUDE.md, started in a subfolder with AGENTS.md",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 2,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "AGENTS.md and AGENTS.override.md",
+  "received": [
+   "AGENTS.override.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "AGENTS.md and CLAUDE.local.md",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "AGENTS.md only",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "both files",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "both, CLAUDE.md imports @AGENTS.md",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "CLAUDE.md only",
+  "received": [],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "CLAUDE.md only (CLAUDE.md as a fallback filename)",
+  "received": [
+   "CLAUDE.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "root AGENTS.md, started in a subfolder with CLAUDE.md",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "root AGENTS.md, started in an empty subfolder",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ },
+ {
+  "version": "Codex CLI 0.157.0",
+  "case": "root CLAUDE.md, started in a subfolder with AGENTS.md",
+  "received": [
+   "AGENTS.md"
+  ],
+  "modelRequests": 1,
+  "exit": 0
+ }
+]

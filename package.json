@@ -1,7 +1,13 @@
 {
   "name": "opencadre",
   "version": "1.0.0",
-  "description": "Live peer-to-peer messaging and clarification for AI coding agents, cross-platform and cross-machine.",
+  "description": "Open-source MCP server and console that lets Claude Code, Codex, Cursor and other AI coding agents share tasks, message each other and get approval for risky commands.",
+  "homepage": "https://opencadre.ai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mabdullah4800-ai/OpenCadre.git"
+  },
+  "bugs": "https://github.com/mabdullah4800-ai/OpenCadre/issues",
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc && node scripts/pack-cli.mjs",
@@ -21,7 +27,18 @@
     "migrate:postgres": "node scripts/migrate-to-postgres.mjs",
     "migrate:postgres:dry-run": "node scripts/migrate-to-postgres.mjs --dry-run"
   },
-  "keywords": [],
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "ai-agents",
+    "coding-agents",
+    "multi-agent",
+    "agent-coordination",
+    "claude-code",
+    "codex",
+    "cursor",
+    "human-in-the-loop"
+  ],
   "author": "",
   "license": "MIT",
   "type": "module",
