@@ -23,13 +23,14 @@ Claude Code and Codex look for different instruction files. This test records wh
 | `CLAUDE.md` only (`CLAUDE.md` as a fallback filename) | not run | not run | `CLAUDE.md` |
 
 - The read-both setting is `instructionFiles` set to `claude-md-and-agents-md`, under the plugin name shown. It exists only in Claude Code.
+- "Telemetry off" sets both `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`.
 - The fallback case sets `project_doc_fallback_filenames = ["CLAUDE.md"]` in Codex's `config.toml`.
 
 The same results are in [results.json](./results.json).
 
 ## How it works
 
-[run.mjs](./run.mjs) starts a small local server that answers like the model and looks for a marker word from each file in what it receives. Every case gets a new Git repository, an empty user configuration and a made-up key, so a run uses none of your plan and doesn't read your own settings. Claude Code runs twice per case and the second run counts, because its docs say support for `AGENTS.md` can start with the second session after an upgrade.
+[run.mjs](./run.mjs) starts a small local server that answers like the model and looks for a marker word from each file in what it receives. Every case gets a new Git repository, a made-up key and only the settings that point the tool at that server, so a run uses none of your plan and doesn't read your own settings. Claude Code runs twice per case and the second run counts, because its docs say support for `AGENTS.md` can start with the second session after an upgrade.
 
 ## Run it yourself
 
