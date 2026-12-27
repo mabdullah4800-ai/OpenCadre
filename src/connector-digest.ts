@@ -77,17 +77,19 @@ const ITEM_STATUSES: ReadonlySet<ConnectorStatus> = new Set(["update-available",
 
 /** The item's text. `cli` is `npx -y <hub>/cli/<stamp>/opencadre-cli.tgz`, built here, never taken from a report. */
 export function connectorItemText(status: ConnectorStatus, cli: string, feature: string | null): string | null {
-  const trust = "Review any changed-hook or Trust prompt yourself; an agent must not approve it.";
+  // The reader is an agent, and only its user can restart a tool or accept a changed hook: so it is told to pass this on.
+  // Kept short, because a chat re-sends it on every later step.
+  const tell = `At the end of your next reply, tell your user once and offer to run it: ${cli} connect --upgrade\nRun it only if they say yes; they then save work and restart their AI tools. Never approve a Trust prompt for them.`;
   switch (status) {
     case "update-available":
-      return `OpenCadre connector: this computer reported helpers that differ from the hub's current build. This is an optional update, not a compatibility verdict. Update command: ${cli} connect --upgrade (then restart your AI tools). ${trust}`;
+      return `OpenCadre connector update available (optional). ${tell}`;
     case "check-installation":
       return `OpenCadre connector: this computer reported OpenCadre helper files that are modified or missing. Check the installation with: ${cli} doctor --client <tool>. Nothing was changed.`;
     case "no-recent-report":
-      return `OpenCadre connector: no recent connector report from this computer. Possible causes: helpers that predate build reports; a report that failed or was offline at its checkpoint; a named-agent configuration. This is missing telemetry, not a verdict on the installation. Current upgrade command: ${cli} connect --upgrade`;
+      return `OpenCadre connector: no recent connector report from this computer. That is missing telemetry (helpers from before build reports, a failed report or a named agent), not a verdict on the installation; updating is optional. ${tell}`;
     case "security-update-required":
       return feature
-        ? `OpenCadre connector: a security update is required for ${feature}. Other features keep working. Update command: ${cli} connect --upgrade (then restart your AI tools). ${trust}`
+        ? `OpenCadre connector: a security update is required for ${feature}. Other features keep working. ${tell}`
         : null;
     default:
       return null;

@@ -115,7 +115,8 @@ function render(after: number, items: AwarenessItem[], background: AwarenessDige
   const footer = [
     counts.length ? `Background: ${counts.join(", ")}.` : "",
     // Reading or answering a message closes its event (src/deliveries.ts), so an ack for one is a wasted step.
-    items.some((i) => i.directed && !(MESSAGE_EVENT_TYPES as readonly string[]).includes(i.type)) ? "Ack what you've handled with ack_event(seq, outcome)." : "",
+    // An update notice is for the user, and is never shown again either way (src/policy.ts).
+    items.some((i) => i.directed && i.type !== "connector.notice" && !(MESSAGE_EVENT_TYPES as readonly string[]).includes(i.type)) ? "Ack what you've handled with ack_event(seq, outcome)." : "",
   ].filter(Boolean);
 
   const lines = [header];

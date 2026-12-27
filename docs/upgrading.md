@@ -14,7 +14,7 @@ stands for your hub's address.
 Copy the upgrade command from one of these places:
 
 - **The console:** **Add a computer** → **Update a connected computer** → **Get current upgrade command**.
-- **An update notice in a chat:** *OpenCadre connector update available (optional) … Upgrade command: …*
+- **An update notice in a chat:** your agent tells you an update is available and offers to run it.
 - **`doctor`**, when it finds this computer's helpers out of date.
 
 It looks like this:
@@ -137,7 +137,9 @@ disk, not deleted.
 ## 6. Update notices
 
 By default, OpenCadre's hooks check the hub at most once every six hours and tell a chat when an
-update is available. They never install anything: you run the upgrade yourself.
+update is available. The agent then tells you, at most once a day per computer, and runs the upgrade only if
+you say yes. Nothing installs by itself. The hub adds the same short notice for computers whose installed files
+are out of date, so older installs and tools without hooks hear about it too.
 
 ```bash
 npx -y https://hub.opencadre.example/cli/<stamp>/opencadre-cli.tgz update --status         # the policy in effect, and why

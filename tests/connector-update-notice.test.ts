@@ -27,8 +27,10 @@ describe("customer connector update notices", { timeout: 20_000 }, () => {
     const f = fixture();
     const fetcher = vi.fn(async () => new Response(JSON.stringify(manifest())));
     const text = await connectorUpdateNotice({ ...f, fetcher });
-    expect(text).toContain("123456789abc");
-    expect(text).toContain(stamp);
+    expect(text).toContain("tell your user once");
+    expect(text).toContain("only if they say yes");
+    // A chat re-sends this on every later step.
+    expect(text.length - `npx -y ${f.base}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`.length).toBeLessThan(260);
     expect(text).toContain(`npx -y ${f.base}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`);
     expect(text).not.toContain("other.example.test");
     expect(text).toContain("optional");
@@ -75,11 +77,11 @@ describe("customer connector update notices", { timeout: 20_000 }, () => {
     const text = await connectorUpdateNotice({ ...fixture(), client: "codex;whoami", fetcher: async () => new Response(JSON.stringify(manifest())) });
     expect(text).not.toContain("whoami");
   });
-  it("reports unknown legacy metadata as unknown rather than claiming it is current, and leaves repository hooks alone", async () => {
+  it("offers the update when legacy metadata is unknown, rather than calling it current, and leaves repository hooks alone", async () => {
     const f = fixture();
     writeFileSync(join(f.root, ".gen", "123456789abc", ".generation.json"), "broken");
     const text = await connectorUpdateNotice({ ...f, fetcher: async () => new Response(JSON.stringify(manifest())) });
-    expect(text).toContain("unknown");
+    expect(text).toContain("update available (optional)");
     expect(text).not.toContain("unsupported");
     const fetcher = vi.fn(async () => new Response(JSON.stringify(manifest())));
     expect(await connectorUpdateNotice({ ...f, entryUrl: pathToFileURL(join(f.root, "examples", "hooks", "opencadre-awareness.mjs")), fetcher })).toBe("");
@@ -125,18 +127,21 @@ describe("customer connector update notices", { timeout: 20_000 }, () => {
     expect((await Promise.all([first, second])).filter(Boolean)).toHaveLength(1);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
-  it("names the installed and current identity: the bundle, that its files match its record, and the hub's build", async () => {
+  it("says nothing when the hub's digest just did, and counts that as today's notice", async () => {
     const f = fixture();
-    const body = { ...manifest(), inputsDigest: "9".repeat(64), imports: {} };
-    const text = await connectorUpdateNotice({ ...f, fetcher: async () => new Response(JSON.stringify(body)) });
-    expect(text).toContain("running bundle 123456789abc (files match its install record); hub package abcdef012345, build 999999999999.");
-    expect(text).toContain("open chats keep the helpers they started with until they are restarted");
+    const fetcher = async () => new Response(JSON.stringify(manifest()));
+    expect(await connectorUpdateNotice({ ...f, fetcher, told: true })).toBe("");
+    expect(await connectorUpdateNotice({ ...f, fetcher, now: f.now + 12 * 3600_000 })).toBe("");
+    expect(await connectorUpdateNotice({ ...f, fetcher, now: f.now + 25 * 3600_000 })).not.toBe("");
   });
   it("a modified or incomplete install is never offered as an optional update (addendum §2.2)", async () => {
     const f = fixture();
     writeFileSync(join(f.root, ".gen", "123456789abc", "opencadre-awareness.mjs"), "edited on this machine");
-    const text = await connectorUpdateNotice({ ...f, fetcher: async () => new Response(JSON.stringify(manifest())) });
+    const body = { ...manifest(), inputsDigest: "9".repeat(64), imports: {} };
+    const text = await connectorUpdateNotice({ ...f, fetcher: async () => new Response(JSON.stringify(body)), told: true });
     expect(text).toContain("do not match their install record");
+    expect(text).toContain("running bundle 123456789abc");
+    expect(text).toContain("hub package abcdef012345, build 999999999999.");
     expect(text).toContain("some files differ from its install record or are missing");
     expect(text).not.toContain("update available (optional)");
     expect(text).toContain(`npx -y ${f.base}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`);

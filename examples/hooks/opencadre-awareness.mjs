@@ -390,16 +390,17 @@ const advisory = () => (advisoryLoad ??= import("../../scripts/opencadre-update-
   process.stderr.write(`opencadre-awareness: the update notice could not load (${err?.code ?? err?.name ?? "error"}); identity is unaffected.\n`);
   return null;
 }));
-const updateText = async () => {
+const updateText = async (told = false) => {
   const mod = await advisory();
   if (!mod) return "";
   const [text] = await Promise.all([
-    Promise.resolve().then(() => mod.connectorUpdateNotice({ base, stateDir, entryUrl: import.meta.url })).catch(() => ""),
+    Promise.resolve().then(() => mod.connectorUpdateNotice({ base, stateDir, entryUrl: import.meta.url, told })).catch(() => ""),
     source === "device" ? Promise.resolve().then(() => mod.reportConnectorBuild({ base, credential: key, client, stateDir, entryUrl: import.meta.url })).catch(() => null) : null,
   ]);
   return typeof text === "string" ? text : "";
 };
-const withUpdate = async (text) => [text, await updateText()].filter(Boolean).join("\n\n");
+/** The hub's digest carries the same notice (src/connector-digest.ts); a chat that has it is not told twice. */
+const withUpdate = async (text) => [text, await updateText(text?.includes("OpenCadre connector update available (optional)"))].filter(Boolean).join("\n\n");
 
 const identityText = async (me) =>
   [`You are ${me.agentName} in the OpenCadre fleet "${me.orgName}".`, protocolFor(client), await goalText(), await digestText({ board: true })].filter(Boolean).join("\n\n");

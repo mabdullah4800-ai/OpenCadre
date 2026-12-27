@@ -158,7 +158,9 @@ describe("the session-to-device mapping is the frozen org-scoped query (amendmen
     const da = await digest(a, "chat-a"), dbb = await digest(b, "chat-b");
     expect(da.status).toBe(200);
     expect(da.body.items.map((i: { type: string }) => i.type)).toContain("connector.notice");
-    expect(da.body.text).toContain("optional update, not a compatibility verdict");
+    expect(da.body.text).toContain("update available (optional)");
+    // Acknowledging it would cost the agent a step that re-sends its whole chat.
+    expect(da.body.text).not.toContain("ack_event");
     expect(dbb.body.items.map((i: { type: string }) => i.type)).not.toContain("connector.notice");
     expect(connectorItems(ws.orgId).map((r) => r.target_agent_id)).toEqual([agentA]);
   });
@@ -281,14 +283,18 @@ describe("the connector item: once per computer per (package, status) per 24 h, 
     const agent = await join(c, "w");
     const pkg = currentCliPackage()!;
     const missing = (await digest(c, "w")).body.text as string;
-    expect(missing).toContain("no recent connector report from this computer. Possible causes: helpers that predate build reports; a report that failed or was offline at its checkpoint; a named-agent configuration. This is missing telemetry, not a verdict on the installation.");
+    expect(missing).toContain("no recent connector report from this computer. That is missing telemetry (helpers from before build reports, a failed report or a named agent), not a verdict on the installation; updating is optional.");
     expect(missing).toContain(`npx -y https://hub.example.test/cli/${pkg.stamp}/opencadre-cli.tgz connect --upgrade`);
     for (const forbidden of [/too old/i, /broken/i, /old hooks/i, /outdated/i, /unsupported/i]) expect(missing).not.toMatch(forbidden);
     resetMarker(c.deviceId);
     await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ helpers: { "opencadre-config.mjs": H("f") } }) });
     const optional = (await digest(c, "w")).body.text as string;
-    expect(optional).toContain("This is an optional update, not a compatibility verdict.");
-    expect(optional).toContain("an agent must not approve it");
+    expect(optional).toContain("update available (optional)");
+    for (const text of [missing, optional]) {
+      expect(text).toContain("tell your user once");
+      expect(text).toContain("only if they say yes");
+      expect(text).toContain("Never approve a Trust prompt for them.");
+    }
     const everything = JSON.stringify(connectorItems(ws.orgId, agent)) + missing + optional;
     for (const secret of [c.credential, c.deviceId, "e".repeat(32), agent]) {
       // The agent id is the event's target column, never in the payload text.
@@ -351,7 +357,7 @@ describe("every (package, status) claim lives for the whole rolling 24 h (review
     await reportAs(c, "matches-metadata");
     // After the report, so the report is not dated after the emits below.
     const t = Date.now();
-    expect(maybeEmitConnectorItem(ws.orgId, agent, t)).toContain("optional update");
+    expect(maybeEmitConnectorItem(ws.orgId, agent, t)).toContain("update available (optional)");
     expect(maybeEmitConnectorItem(ws.orgId, agent, t + 1000)).toBeNull();
     await reportAs(c, "modified-or-missing");
     expect(maybeEmitConnectorItem(ws.orgId, agent, t + 2000)).toContain("modified or missing");
@@ -366,7 +372,7 @@ describe("every (package, status) claim lives for the whole rolling 24 h (review
     db.prepare(`UPDATE devices SET connector_reports = ? WHERE id = ?`)
       .run(JSON.stringify(kept.map((r) => ({ ...r, reportedAt: new Date(t + day - 1).toISOString() }))), c.deviceId);
     expect(maybeEmitConnectorItem(ws.orgId, agent, t + day - 1)).toBeNull();
-    expect(maybeEmitConnectorItem(ws.orgId, agent, t + day)).toContain("optional update");
+    expect(maybeEmitConnectorItem(ws.orgId, agent, t + day)).toContain("update available (optional)");
     expect(maybeEmitConnectorItem(ws.orgId, agent, t + day + 1)).toBeNull();
     expect(itemsOf(ws.orgId).map((p) => p.status)).toEqual(["update-available", "check-installation", "update-available"]);
   });
