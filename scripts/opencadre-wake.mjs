@@ -798,7 +798,8 @@ const pollHeaders = () => ({ authorization: `Bearer ${KEY}`, ...SESSION_HEADERS,
 /** The held mail that still needs a wake. Mail can be read, answered or shown by the Stop hook while it is held here, and
  * waking for it costs a whole turn that ends in "nothing new". One unread check just before the wake drops it. If the
  * check fails for any reason, everything wakes: an extra turn, never lost mail. `unread` is all unread mail this chat has
- * not been shown, also what alone would not wake it, or null when the check failed. */
+ * not been shown, also what alone would not wake it, or null when the check failed. `elsewhere`: nothing to wake for but
+ * mail another chat of this seat was just shown, which must be kept until that chat settles it or proves to be gone. */
 async function stillWaiting(waking) {
   // The awareness Stop hook starts at the same moment and may be writing this very mail into the chat: let it finish.
   const settleMs = 1500 - process.uptime() * 1000;
@@ -807,29 +808,38 @@ async function stillWaiting(waking) {
   // Read on each use: the Stop hook may note mail while the request below is out.
   const notShown = (list) => {
     if (!canShow) return list;
-    const { seen } = readMailShown(shownDir, shownSeat(), shownSession);
-    return list.filter((m) => !seen.has(m.id));
+    const { settled } = readMailShown(shownDir, shownSeat(), shownSession);
+    return list.filter((m) => !settled.has(m.id));
   };
-  if (notShown(waking).length === 0) return { waking: [], unread: null };
-  const unchecked = () => ({ waking: notShown(waking), unread: null });
+  const answer = (left, unread) => {
+    const { elsewhere } = canShow && left.length > 0 ? readMailShown(shownDir, shownSeat(), shownSession) : { elsewhere: new Set() };
+    return left.length > 0 && left.every((m) => elsewhere.has(m.id)) ? { waking: [], unread, elsewhere: left } : { waking: left, unread, elsewhere: [] };
+  };
+  if (notShown(waking).length === 0) return answer([], null);
+  const unchecked = () => answer(notShown(waking), null);
   try {
     const res = await fetch(`${BASE}/v1/messages?peek=true`, { headers: pollHeaders(), signal: AbortSignal.timeout(10_000) });
     if (!res.ok) return unchecked();
     const { messages } = await res.json();
     if (!Array.isArray(messages)) return unchecked();
     const ids = new Set(messages.map((m) => m.id));
-    return { waking: notShown(waking).filter((m) => ids.has(m.id)), unread: notShown(messages) };
+    return answer(notShown(waking).filter((m) => ids.has(m.id)), notShown(messages));
   } catch {
     return unchecked();
   }
 }
 
-/** Wakes for what is held: "done" (delivered), "deferred" (kept, try again after the next poll) or "nothing" (all of it
- * was dealt with meanwhile, so the cursor moves past it and the watch goes on). */
+/** Wakes for what is held: "done" (delivered), "deferred" (kept, try again after the next poll), "waiting" (the
+ * same, but new mail is taken in meanwhile) or "nothing" (all of it was dealt with, so the cursor moves past it and the
+ * watch goes on). */
 async function wakeForHeld() {
-  const { waking, unread } = await stillWaiting(held.slice());
+  const { waking, unread, elsewhere } = await stillWaiting(held.slice());
   held.length = 0;
   heldIds.clear();
+  if (elsewhere.length > 0) {
+    holdReal(elsewhere);
+    return "waiting";
+  }
   if (waking.length === 0) {
     saveCursor();
     return "nothing";

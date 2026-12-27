@@ -267,16 +267,54 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     expect((await stop(s.env)).out).toBe("");
   });
 
+  it("mail shown to a helper that then died still wakes the chat; new mail meanwhile brings both", async () => {
+    for (const how of ["aged", "new mail"]) {
+      const s = setup(`Full Dead Helper Org ${how}`);
+      await sendMessage(s.orgId, s.peer, "Reader", "please rebase");
+      expect((await hook(s.env, "Stop", { session_id: "helper" })).out).toContain("  > please rebase"); // and it dies here
+      noteTurn(s.state, s.seat, "helper", "idle");
+      expect((await stop(s.env)).out).toBe("");
+      const watcher = watch(s.env);
+      await sleep(4000);
+      expect(watcher.child.exitCode).toBeNull(); // it may still act
+      if (how === "aged") {
+        const { readdirSync, readFileSync, writeFileSync } = await import("node:fs");
+        const folder = path.join(s.state, readdirSync(s.state).find((f) => f.startsWith("opencadre-mail-shown-"))!);
+        for (const f of readdirSync(folder)) {
+          const note = JSON.parse(readFileSync(path.join(folder, f), "utf8"));
+          writeFileSync(path.join(folder, f), JSON.stringify({ ...note, pending: Object.fromEntries(Object.keys(note.pending).map((id) => [id, Date.now() - 11 * 60_000])) }));
+        }
+      } else await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
+      const { code, err } = await watcher.done;
+      expect(code).toBe(2);
+      expect(err).toContain("  > please rebase");
+      if (how === "new mail") expect(err).toContain("  > prod is down");
+    }
+  });
+
+  it("after /clear with a second chat on the key, a wake is a preview: it can't tell which chat it reaches", async () => {
+    const s = setup("Full Two Chats Org");
+    await hook(s.env, "SessionStart", { session_id: "chat-2", source: "clear" });
+    expect(idleSession(s.state, s.seat, SESSION)).toBe("chat-2");
+    await hook(s.env, "UserPromptSubmit", { session_id: "other", prompt: "go" });
+    await hook(s.env, "Stop", { session_id: "other" });
+    await sendMessage(s.orgId, s.peer, "Reader", "please rebase");
+    expect((await watch(s.env).done).err).toContain("Read them with get_messages");
+    await hook(s.env, "PostToolUse", { session_id: "other" });
+    expect(unread(s)).toHaveLength(1);
+  });
+
   it("mail shown to a chat that then vanished is offered to the seat's next chat", () => {
     const s = setup("Full Vanished Org");
     noteMailShown(s.state, s.mail, "gone", { shown: ["m1"] });
     noteTurn(s.state, s.seat, "gone", "running");
-    expect(readMailShown(s.state, s.mail, SESSION).seen.has("m1")).toBe(true);
+    expect(readMailShown(s.state, s.mail, SESSION).elsewhere.has("m1")).toBe(true);
     expect(idleSession(s.state, s.seat, SESSION)).toBeNull();
     const now = Date.now;
     Date.now = () => now() + 61 * 60_000;
     try {
-      expect(readMailShown(s.state, s.mail, SESSION).seen.has("m1")).toBe(false);
+      expect(readMailShown(s.state, s.mail, SESSION).elsewhere.has("m1")).toBe(false);
+      expect(readMailShown(s.state, s.mail, SESSION).settled.has("m1")).toBe(false);
       expect(idleSession(s.state, s.seat, SESSION)).toBe(SESSION);
     } finally { Date.now = now; }
   });
