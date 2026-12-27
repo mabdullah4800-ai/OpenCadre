@@ -7,6 +7,7 @@ import { canSee, inProjectSet, projectSetSql, visibleOf, type ProjectSet } from 
 import { MAX_CURSOR_CHARS, readTaskCursor, signTaskCursor, type CursorBinding } from "./task-cursor.js";
 import { effectiveWipCap } from "./project-settings.js";
 import { asData } from "./agent-text.js";
+import { noticeCompleted, noticeLeaseLapsed, noticeRejected } from "./task-notices.js";
 
 /** Shared task board with leased claims (issue #7). Claims are coordination
  * signals, not locks: a lease that isn't renewed expires, and the task becomes
@@ -390,7 +391,7 @@ export function supersedeTask(
 /** The most lease-expiry notices one sweep emits for one workspace. A backlog drains over later sweeps. */
 export const LEASE_SWEEP_BATCH = 200;
 
-/** Emits task.lease_expired once per lapsed claim, directed at the claimant.
+/** Emits task.lease_expired once per lapsed claim, directed at the claimant, and tells the task's creator.
  * Leases lapse silently in storage, so this runs lazily before reads and claims, and on the server's 60 s timer
  * (sweepAllExpiredLeases). It only NOTIFIES: it never releases a task or changes its status, claimant or lease. */
 export function sweepExpiredLeases(orgId: string): void {
@@ -406,7 +407,7 @@ export function sweepExpiredLeases(orgId: string): void {
  * renewal, takeover or completion that lands between the sweep's read and this write makes it a no-op instead of
  * a notice about a lease that no longer exists. Returns whether it emitted. Exported for the race tests. */
 export function noteLapsedLease(orgId: string, task: TaskRecord): boolean {
-  return db.transaction(() => {
+  const noted = db.transaction(() => {
     const marked = db.prepare(
       `UPDATE tasks SET lease_expiry_emitted_at = datetime('now')
         WHERE id = ? AND org_id = ? AND status = 'claimed' AND claimed_by_agent_id = ? AND lease_expires_at = ?
@@ -419,6 +420,8 @@ export function noteLapsedLease(orgId: string, task: TaskRecord): boolean {
     });
     return true;
   })();
+  if (noted) noticeLeaseLapsed(task);
+  return noted;
 }
 
 /** The server timer's sweep: every workspace with a lapsed, unannounced claim, so a notice goes out on time
@@ -1025,7 +1028,9 @@ export function completeTask(orgId: string, agent: Agent, taskId: string, summar
     return n;
   })();
   if (changed === 0) return failure(orgId, taskId, `Claim task "${taskId}" before completing it`);
-  return { ok: true, task: view(getTask(orgId, taskId)!) };
+  const done = getTask(orgId, taskId)!;
+  noticeCompleted(done);
+  return { ok: true, task: view(done) };
 }
 
 /** Shared entry checks for acceptTask/rejectTask: the task must exist (and be visible to this agent -- project
@@ -1125,7 +1130,9 @@ export function rejectTask(orgId: string, actor: Agent, taskId: string, note?: s
     return n;
   })();
   if (changed === 0) return { ok: false, error: `Could not reject task "${taskId}"` };
-  return { ok: true, task: view(getTask(orgId, taskId)!) };
+  const sentBack = getTask(orgId, taskId)!;
+  noticeRejected(sentBack, actor.name);
+  return { ok: true, task: view(sentBack) };
 }
 
 /** The one task this agent holds a live claim on, or null when it holds none or several (save_task's default link). */

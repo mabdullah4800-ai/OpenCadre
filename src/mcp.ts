@@ -629,7 +629,7 @@ function buildMcpServer(authed: AuthedAgent, req: IncomingMessage): McpServer {
     "set_status",
     {
       description:
-        "Announce what you're working on right now and which files you're touching, so the fleet has a clean, current view (via get_active_agents) instead of silence." + COORDINATION_NOTE +
+        "Announce what you're working on right now and which files you're touching (paths from the repo root), so the fleet has a clean, current view (via get_active_agents) instead of silence." + COORDINATION_NOTE +
         " Returns a warning (never a block) if another online agent is already editing an overlapping file -- ask before you start, don't assume a lock.",
       inputSchema: { task: z.string().nullable(), files: z.array(z.string()).optional(), phase: z.enum(PHASES).nullable().optional() },
     },

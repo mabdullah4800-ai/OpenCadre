@@ -14,6 +14,7 @@ import { endHeldRequests } from "./revocation.js";
 import { disconnectAgent, hasLiveSocket, notifyInboxWaiters, pushToAgent, resolveReplyWaiter, waitForInboxActivity, waitForReply } from "./live.js";
 import { maskAndCap, maskSecrets } from "./secrets.js";
 import { sameProjectOrUnknown } from "./policy.js";
+import { PathIndex } from "./file-paths.js";
 import { resolveProjectKey, stampFor } from "./project-stamps.js";
 import {
   assertReachable, canSee, isReachable, isWorkspaceScope, NOT_REACHABLE, NotReachableError, ownProjectsOf, projectIsolationEnabled,
@@ -768,7 +769,7 @@ export function listActiveAgents(orgId: string, viewerAgentId?: string): RosterA
     // current_task is masked again here (in addition to setAgentStatus's write-time mask) as defense-in-depth for
     // rows written before masking existed (migration 14 also masks these in place, but this covers any row a future
     // write path might miss). editing_files is deliberately left unmasked, on read and on write: this same function's
-    // return value is what setAgentStatus's own collision check compares by exact string equality against every other
+    // return value is what setAgentStatus's own collision check compares (src/file-paths.ts) against every other
     // online agent's file list, so masking it would risk false-negative collisions for negligible benefit -- a real
     // file path being secret-shaped is not the risk decision #1789 is about.
     return { ...r, current_task: maskSecrets(r.current_task ?? "") || null, online, editing_files_parsed: parseEditingFiles(r.editing_files), usage, state, state_reason: reason,
@@ -787,18 +788,22 @@ export function listActiveAgents(orgId: string, viewerAgentId?: string): RosterA
  * one place is the point: the console and the writer's warning must not be able to disagree about whether
  * two agents are on the same file. */
 function withCollisions(rows: Array<Omit<RosterAgent, "collision_files" | "collision_agents">>): RosterAgent[] {
+  const online = rows.filter((r) => r.online && r.editing_files_parsed.length > 0);
+  const index = new PathIndex(online.map((r) => ({ files: r.editing_files_parsed, project: r.project_key })));
   return rows.map((row) => {
     const mine = row.editing_files_parsed;
     if (mine.length === 0 || !row.online) return { ...row, collision_files: [], collision_agents: [] };
     const files = new Set<string>();
     const agents = new Set<string>();
-    for (const other of rows) {
-      if (other.id === row.id || !other.online) continue;
-      if (!sameProjectOrUnknown(row.project_key, other.project_key)) continue;
-      for (const f of other.editing_files_parsed) if (mine.includes(f)) files.add(f);
-      // Named only when it actually shares a path: an agent in the project that overlaps on nothing is
-      // not a collision partner, and listing it would make the signal unreadable at fleet scale.
-      if (other.editing_files_parsed.some((f) => mine.includes(f))) agents.add(other.name);
+    for (const f of new Set(mine)) {
+      for (const owner of index.owners(f, row.project_key)) {
+        const other = online[owner];
+        if (other.id === row.id || !sameProjectOrUnknown(row.project_key, other.project_key)) continue;
+        // Each row shows its own spelling of a shared path. Only an agent that actually shares one is named: listing
+        // everyone in the project would make the signal unreadable at fleet scale.
+        files.add(f);
+        agents.add(other.name);
+      }
     }
     return { ...row, collision_files: [...files].sort(), collision_agents: [...agents].sort() };
   });
@@ -812,6 +817,16 @@ function parseEditingFiles(raw: string | null): string[] {
   } catch {
     return [];
   }
+}
+
+/** Whether the last conflict.detected from `actorId` to `targetId` already named all of `files`. */
+function wasToldOf(orgId: string, actorId: string, targetId: string, files: string[]): boolean {
+  const last = db.prepare(
+    `SELECT payload FROM events WHERE org_id = ? AND target_agent_id = ? AND actor_agent_id = ? AND type = 'conflict.detected' ORDER BY seq DESC LIMIT 1`,
+  ).get(orgId, targetId, actorId) as { payload: string } | undefined;
+  if (!last) return false;
+  const told = new Set((JSON.parse(last.payload) as { files: string[] }).files);
+  return files.every((f) => told.has(f));
 }
 
 /** Announces what this agent is currently doing, so the fleet has a clean,
@@ -837,13 +852,13 @@ export function setAgentStatus(
   }
   // Status task text is agent-supplied free text, shown to the whole workspace (docs/decisions #1789): masked the
   // same way task text is (src/tasks.ts). editing_files is left untouched here -- setAgentStatus's own collision
-  // check below compares these values by exact string equality against every other online agent's stored list, so
+  // check below compares these values (src/file-paths.ts) against every other online agent's stored list, so
   // masking on write would silently break real-file collision detection; it is masked only for display, in
   // listActiveAgents below.
   const maskedTask = task === null ? null : maskSecrets(task);
   return db.transaction(() => {
-    const before = db.prepare(`SELECT name, current_task, phase, project FROM agents WHERE id = ? AND org_id = ?`)
-      .get(agentId, orgId) as { name: string; current_task: string | null; phase: string | null; project: string | null } | undefined;
+    const before = db.prepare(`SELECT name, current_task, phase, project, editing_files FROM agents WHERE id = ? AND org_id = ?`)
+      .get(agentId, orgId) as { name: string; current_task: string | null; phase: string | null; project: string | null; editing_files: string | null } | undefined;
     if (!before) return { collisions: [] };
     const actor = { id: agentId, name: before.name };
     const nextPhase = phase === undefined ? before.phase : phase;
@@ -863,11 +878,19 @@ export function setAgentStatus(
     const collisions: Array<{ agentName: string; files: string[] }> = [];
     // Two repos can both have src/index.ts: only agents in the same project collide. A named agent has no project
     // (NULL) and is still compared with everyone (docs/design/PROJECT_ISOLATION.md §7 item 1).
-    const candidates = listActiveAgents(orgId).filter((a) => a.id !== agentId && a.online && sameProjectOrUnknown(before.project, a.project));
+    const roster = listActiveAgents(orgId);
+    const candidates = roster.filter((a) => a.id !== agentId && a.online && sameProjectOrUnknown(before.project, a.project));
+    // The project the roster compares by, so the two agree on which full paths match (src/file-paths.ts).
+    const project = roster.find((a) => a.id === agentId)?.project_key;
+    const mine = new PathIndex([{ files, project }]);
+    const mineBefore = new PathIndex([{ files: parseEditingFiles(before.editing_files), project }]);
     for (const other of candidates) {
-      const overlap = other.editing_files_parsed.filter((f) => files.includes(f));
+      const overlap = other.editing_files_parsed.filter((f) => mine.owners(f, other.project_key).size > 0);
       if (overlap.length === 0) continue;
       collisions.push({ agentName: other.name, files: overlap });
+      // The other agent's alert is urgent and returns until acknowledged, so a status update that changes nothing
+      // about the overlap doesn't raise it again. It must have been told once: it may have been offline last time.
+      if (overlap.every((f) => mineBefore.owners(f, other.project_key).size > 0) && wasToldOf(orgId, agentId, other.id, overlap)) continue;
       emitEvent({
         orgId, type: "conflict.detected", actor, subjectType: "conflict", subjectId: newId(),
         targetAgentId: other.id, payload: { with: other.name, files: overlap },
