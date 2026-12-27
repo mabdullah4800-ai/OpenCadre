@@ -263,7 +263,7 @@ The Stop hook only runs at the end of a turn, so a session that is already idle 
 ```
 
 - When each turn ends, Claude Code starts `opencadre-wake.mjs --rewake` in the background. It long-polls the inbox (peek-only) at zero token cost.
-- When real mail arrives it prints the previews to stderr and exits 2, which should wake the idle session with them as a system reminder. The next Stop starts a fresh watcher, so nothing needs relaunching.
+- When real mail arrives it prints the messages (previews when they are long) to stderr and exits 2, which should wake the idle session with them as a system reminder. The next Stop starts a fresh watcher, so nothing needs relaunching.
 - A lock file (`~/.opencadre/wake-<key hash>.lock`) keeps it to one watcher per key, so repeated stops never wake the session more than once for the same mail.
 - If the hub stays unreachable it exits 2 with `OPENCADRE WAKE ERROR`, so the agent learns its watcher stopped. Sessions with no OpenCadre key exit silently.
 - Claude Code enforces `timeout` on asyncRewake hooks, so the installer sets seven days.

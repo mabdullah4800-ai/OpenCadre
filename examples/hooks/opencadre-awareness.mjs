@@ -44,7 +44,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chatSeat, isAmbiguousSession, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, codexWakeInstalled, mailSeat, noteTurn, readMailShown, readTurn, resolveHub, scopedSessionId, writeMailShown } from "../../scripts/opencadre-config.mjs";
+import { chatSeat, codexWakeInstalled, forgetPendingMail, isAmbiguousSession, isBillingReadOnly, isProjectNotEnabled, mailSeat, NO_SESSION_ERROR, noteCleared, noteMailShown, noteTurn, readMailShown, resolveHub, scopedSessionId } from "../../scripts/opencadre-config.mjs";
 import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "../../scripts/pure-ack.mjs";
 import { parseHookInput, contextOutput, dialectFor, followupOutput, foreignHost, hookCwd, hookEvent, hookSessionId, silenceFor } from "../../scripts/opencadre-hook-dialect.mjs";
 import { hostHandoffFor, toolPrefixFor } from "../../scripts/opencadre-clients.mjs";
@@ -102,7 +102,7 @@ const cliArgs = process.argv.slice(2);
 const client = cliArgs.includes("--client") ? cliArgs[cliArgs.indexOf("--client") + 1] : ["codex", "claude-code"];
 
 class CleanExit extends Error {}
-/** Set for Claude Code's Stop: tells the wake watcher, once this hook has answered, whether the turn is over (readTurn). */
+/** Set for Claude Code's Stop: tells the wake watcher, once this hook has answered, whether the turn is over (noteTurn). */
 let turnNote = null;
 let keptGoing = false;
 // "No opinion" is an empty stdout for Claude Code and Codex, and `{}` for Cursor (which logs an empty
@@ -218,8 +218,8 @@ if (!sessionId) {
 
 const stateDir = process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir();
 // Claude Code runs tool hooks inside subagents too, under the chat's own session id. A subagent can't act for the chat, and
-// what it is told would count as told to the chat, so it is told nothing.
-if (event === "PostToolUse" && typeof input.agent_id === "string" && input.agent_id) silent();
+// what it is told would count as told to the chat, so it is told nothing. (Cline sends an agent_id for the chat itself.)
+if ([client].flat().includes("claude-code") && event === "PostToolUse" && typeof input.agent_id === "string" && input.agent_id) silent();
 // Past the guard this is always this session's own id -- never a shared "default" that would make two
 // chats collide on one throttle file.
 const sessionTag = String(sessionId).replace(/[^\w.-]/g, "_");
@@ -258,18 +258,19 @@ const mailKey = mailSeat(key, headers);
 if ([client].flat().includes("claude-code")) {
   const turnSeat = chatSeat(key, headers);
   if (event === "Stop") {
-    noteTurn(stateDir, turnSeat, "stopping");
-    turnNote = (state) => noteTurn(stateDir, turnSeat, state);
-  } else if (event === "UserPromptSubmit" || (event === "PostToolUse" && readTurn(stateDir, turnSeat) !== "running")) noteTurn(stateDir, turnSeat, "running");
+    noteTurn(stateDir, turnSeat, sessionId, "stopping");
+    turnNote = (state) => noteTurn(stateDir, turnSeat, sessionId, state);
+  } else if (event === "UserPromptSubmit" || event === "PostToolUse") noteTurn(stateDir, turnSeat, sessionId, "running");
+  else if (event === "SessionStart" && input.source === "clear") noteCleared(stateDir, turnSeat, sessionId);
 }
 // A stop that a hook already continued is let go, unless mail shown in full still has to be marked read (below).
-if (continuedStop && readMailShown(stateDir, mailKey).pending.length === 0) silent();
+if (continuedStop && readMailShown(stateDir, mailKey, sessionId).pending.length === 0) silent();
 /** A tool call or a turn end proves the chat has run with the mail written into it, so mark that mail read. At the first
  * tool call rather than only at the end: a long turn would otherwise look, to the sender and to the hub's escalations, like
  * mail nobody read, and the agent's own wait_for_message would hand it the same mail. If it fails, it stays pending (and is
  * not shown again), and the next stop retries. */
 async function markShownRead() {
-  const { pending } = readMailShown(stateDir, mailKey);
+  const { pending } = readMailShown(stateDir, mailKey, sessionId);
   if (pending.length === 0) return;
   try {
     const res = await fetch(`${base}/v1/messages/consume`, {
@@ -278,9 +279,7 @@ async function markShownRead() {
       body: JSON.stringify({ messageIds: pending }),
       signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) return;
-    const now = readMailShown(stateDir, mailKey); // the watcher may have noted more meanwhile
-    writeMailShown(stateDir, mailKey, { pending: now.pending.filter((id) => !pending.includes(id)), done: [...now.done, ...pending] });
+    if (res.ok) noteMailShown(stateDir, mailKey, sessionId, { marked: pending });
   } catch { /* the next stop retries */ }
 }
 if (firstTool) {
@@ -431,7 +430,7 @@ async function digestText({ board = false } = {}) {
     // ?board=1 only for identityText: the hub builds the board only when asked, and a prompt or tool check never asks.
     // Mail just written into this chat is not announced to it as well. (An older hub ignores the list.) Later, the hub
     // itself leaves out what was read, except a question still waiting for this chat's answer: that comes back.
-    const shown = readMailShown(stateDir, mailKey);
+    const shown = readMailShown(stateDir, mailKey, sessionId);
     const shownIds = [...shown.justMarked, ...shown.pending].slice(-50).join(",");
     const digest = await get(board ? "/v1/awareness?board=1" : shownIds ? `/v1/awareness?shown=${encodeURIComponent(shownIds)}` : "/v1/awareness");
     const items = Array.isArray(digest.items) ? digest.items : [];
@@ -486,10 +485,7 @@ const refuseIdentity = async (err) => {
 
 if (event === "SessionStart") {
   // Mail shown to this chat before it restarted may never have been seen: offer it again.
-  if (input.source !== "compact") {
-    const shown = readMailShown(stateDir, mailKey);
-    if (shown.pending.length > 0) writeMailShown(stateDir, mailKey, { pending: [], done: shown.done });
-  }
+  if (input.source !== "compact") forgetPendingMail(stateDir, mailKey, sessionId, { all: input.source === "clear" });
   let me;
   try {
     // For a device session this is the session's own agent, found (never created) from its session headers.
@@ -528,8 +524,7 @@ if (event === "Stop") {
   if (continuedStop) silent();
   try {
     const { messages } = await get("/v1/messages?peek=true");
-    const shown = readMailShown(stateDir, mailKey);
-    const seen = new Set([...shown.pending, ...shown.done]);
+    const { seen } = readMailShown(stateDir, mailKey, sessionId);
     const unread = (Array.isArray(messages) ? messages : []).filter((m) => !seen.has(m.id));
     const real = unread.filter(needsAgent);
     if (real.length === 0) silent();
@@ -560,7 +555,7 @@ if (event === "Stop") {
     }
     // Whole messages when they all fit: the chat can act at once instead of spending a step on get_messages.
     const full = mailInFull(unread);
-    if (full && writeMailShown(stateDir, mailKey, { ...shown, pending: [...shown.pending, ...unread.map((m) => m.id)] })) {
+    if (full && noteMailShown(stateDir, mailKey, sessionId, { shown: unread.map((m) => m.id) })) {
       followUp(`You have ${unread.length} unread OpenCadre message(s). ${fullMailNote(toolPrefixFor([client].flat()[0]))} Then you may stop.\n${full}`);
     }
     const preview = (s) => (s.length > PREVIEW_CHARS ? `${s.slice(0, PREVIEW_CHARS)}…` : s).replace(/\s+/g, " ");

@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { chatSeat, HOST_SESSION_HEADER, isBillingReadOnly, isProjectNotEnabled, mailSeat, NO_SESSION_ERROR, noteTurn, projectIdentity, readDeviceCredential, readMailShown, readTurn, resolveHub, resolveNamedAgent, RESOLVE_ONLY_HEADER, SESSION_HEADER, systemTool, writeMailShown } from "./opencadre-config.mjs";
+import { chatSeat, HOST_SESSION_HEADER, idleSession, isBillingReadOnly, isProjectNotEnabled, isStopping, mailSeat, NO_SESSION_ERROR, noteMailShown, noteTurn, projectIdentity, readDeviceCredential, readMailShown, RESOLVE_ONLY_HEADER, resolveHub, resolveNamedAgent, scopedSessionId, SESSION_HEADER, systemTool } from "./opencadre-config.mjs";
 import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "./pure-ack.mjs";
 import { foreignHost, silenceFor } from "./opencadre-hook-dialect.mjs";
 
@@ -158,7 +158,8 @@ const deliveredFile = join(process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir()
 // Mail is written out whole only for a chat whose Stop hook can later prove it was seen (scripts/opencadre-config.mjs,
 // readMailShown): a rewake with a session id. Same folder as that hook's state.
 const shownDir = process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir();
-const canShow = REWAKE && typeof payload.session_id === "string" && payload.session_id !== "";
+const shownSession = REWAKE && typeof payload.session_id === "string" ? scopedSessionId(client ?? "claude-code", payload.session_id) : "";
+const canShow = Boolean(shownSession);
 // Functions, because the identity is read again while this waits.
 const turnSeat = () => chatSeat(KEY, SESSION_HEADERS);
 const shownSeat = () => mailSeat(KEY, SESSION_HEADERS);
@@ -752,12 +753,13 @@ function deliverWake(waking, urgent, unread) {
       }
     }
     // Noted before the text is sent: mail told to the chat but not noted would only be shown twice, never lost.
-    if (canShow && unread && readTurn(shownDir, turnSeat()) === "idle") {
+    // The session this wake reaches: usually the one that started this watcher, another after /clear.
+    const target = canShow ? idleSession(shownDir, turnSeat(), shownSession) : null;
+    if (target && unread) {
       full = mailInFull(unread);
-      const shown = full && readMailShown(shownDir, shownSeat());
-      if (full && !writeMailShown(shownDir, shownSeat(), { ...shown, pending: [...shown.pending, ...unread.map((m) => m.id)] })) full = null;
+      if (full && !noteMailShown(shownDir, shownSeat(), target, { shown: unread.map((m) => m.id) })) full = null;
     }
-    if (canShow) noteTurn(shownDir, turnSeat(), "running"); // this wake starts one
+    if (target) noteTurn(shownDir, turnSeat(), target, "running"); // this wake starts one
     recordWake(waking.length, urgent);
   });
   if (outcome === "deferred") return "deferred";
@@ -801,11 +803,11 @@ async function stillWaiting(waking) {
   // The awareness Stop hook starts at the same moment and may be writing this very mail into the chat: let it finish.
   const settleMs = 1500 - process.uptime() * 1000;
   if (canShow && payload.stop_hook_active === false && settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
-  while (canShow && readTurn(shownDir, turnSeat()) === "stopping") await new Promise((r) => setTimeout(r, 100));
+  while (canShow && isStopping(shownDir, turnSeat())) await new Promise((r) => setTimeout(r, 100));
   // Read on each use: the Stop hook may note mail while the request below is out.
   const notShown = (list) => {
-    const shown = canShow ? readMailShown(shownDir, shownSeat()) : { pending: [], done: [] };
-    const seen = new Set([...shown.pending, ...shown.done]);
+    if (!canShow) return list;
+    const { seen } = readMailShown(shownDir, shownSeat(), shownSession);
     return list.filter((m) => !seen.has(m.id));
   };
   if (notShown(waking).length === 0) return { waking: [], unread: null };

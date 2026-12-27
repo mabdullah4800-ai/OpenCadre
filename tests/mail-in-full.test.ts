@@ -6,7 +6,7 @@ import path from "node:path";
 import { app } from "../src/rest.js";
 import { getAwareness } from "../src/awareness.js";
 import { askClarification, createOrganization, getMessages, registerAgent, reply, sendMessage } from "../src/service.js";
-import { chatSeat, mailSeat, noteTurn, readMailShown, readTurn, writeMailShown } from "../scripts/opencadre-config.mjs";
+import { chatSeat, idleSession, isStopping, mailSeat, noteMailShown, noteTurn, readMailShown } from "../scripts/opencadre-config.mjs";
 import { mailInFull, needsAgent } from "../scripts/pure-ack.mjs";
 import { SPAWN_TEST_TIMEOUT_MS, waitFor } from "./helpers/spawn.js";
 import { tmpDir } from "./helpers/tmp.js";
@@ -38,7 +38,7 @@ function setup(name: string) {
   const peer = registerAgent(orgId, "Sender");
   const state = tmpDir("mail-full-");
   const seat = chatSeat(me.apiKey), mail = mailSeat(me.apiKey);
-  noteTurn(state, seat, "idle"); // as after a turn that ended
+  noteTurn(state, seat, SESSION, "idle"); // as after a turn that ended
   const env = { OPENCADRE_URL: baseUrl, OPENCADRE_KEY: me.apiKey, OPENCADRE_WAIT_SECONDS: "1", OPENCADRE_WAKE_STATE_DIR: state, OPENCADRE_AWARENESS_STATE_DIR: state,
     OPENCADRE_HOOK_HOME: tmpDir("mail-home-"), CLAUDE_CODE_SESSION_ID: "", CLAUDE_CODE_HOST_SESSION_ID: "", CLAUDE_CODE_SESSION_ATTENDED: "1" };
   return { orgId, state, seat, mail, env, me: { id: me.agentId, name: "Reader" }, peer: { id: peer.agentId, name: "Sender" } };
@@ -132,9 +132,9 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     await sendMessage(s.orgId, s.peer, "Reader", "please rebase");
     await watch(s.env).done;
     await hook(s.env, "SessionStart", { source: "compact" });
-    expect(readMailShown(s.state, s.mail).pending).toHaveLength(1);
+    expect(readMailShown(s.state, s.mail, SESSION).pending).toHaveLength(1);
     await hook(s.env, "SessionStart", { source: "resume" });
-    expect(readMailShown(s.state, s.mail).pending).toEqual([]);
+    expect(readMailShown(s.state, s.mail, SESSION).pending).toEqual([]);
     expect((await stop(s.env)).out).toContain("please rebase");
   });
 
@@ -178,21 +178,25 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
   it("a wake that lands in a running turn is a preview, and that turn's end marks nothing read", async () => {
     const s = setup("Full Busy Org");
     await hook(s.env, "UserPromptSubmit", { prompt: "go" });
-    expect(readTurn(s.state, s.seat)).toBe("running");
+    expect(idleSession(s.state, s.seat, SESSION)).toBeNull();
     await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
     expect((await watch(s.env).done).err).toContain("Read them with get_messages");
     await stop(s.env, true);
     expect(unread(s)).toEqual(["prod is down"]);
-    expect(readTurn(s.state, s.seat)).toBe("idle");
+    expect(idleSession(s.state, s.seat, SESSION)).toBe(SESSION);
   });
 
   it("a Stop hook that was killed does not block the watcher for good", () => {
     const s = setup("Full Killed Org");
-    noteTurn(s.state, SESSION, "stopping");
-    expect(readTurn(s.state, SESSION)).toBe("stopping");
+    noteTurn(s.state, s.seat, SESSION, "stopping");
+    expect(isStopping(s.state, s.seat)).toBe(true);
+    expect(idleSession(s.state, s.seat, SESSION)).toBeNull();
     const now = Date.now;
     Date.now = () => now() + 13_000;
-    try { expect(readTurn(s.state, SESSION)).toBe("idle"); } finally { Date.now = now; }
+    try {
+      expect(isStopping(s.state, s.seat)).toBe(false);
+      expect(idleSession(s.state, s.seat, SESSION)).toBe(SESSION);
+    } finally { Date.now = now; }
   });
 
   it("a slow hub does not make the Stop hook and the watcher deliver the same mail twice", async () => {
@@ -233,11 +237,48 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     await hook(s.env, "UserPromptSubmit", { ...fresh, prompt: "go" });
     await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
     expect((await watcher.done).err).toContain("Read them with get_messages");
-    await stop(s.env, true); // the turn ends
-    const next = watch(s.env, { ...fresh, hook_event_name: "Stop", stop_hook_active: true });
+    await hook(s.env, "Stop", { ...fresh, stop_hook_active: true }); // the turn ends
+    const next = watch(s.env); // still the old session's
     await sendMessage(s.orgId, s.peer, "Reader", "still down", "high");
     expect((await next.done).err).toContain("  > still down");
     expect((await hook(s.env, "Stop", { ...fresh, stop_hook_active: false })).out).toBe("");
+  });
+
+  it("another chat on the same seat, such as a claude -p helper, changes nothing for this one", async () => {
+    const s = setup("Full Helper Org");
+    const helper = { session_id: "helper" };
+    // Its turn ends while this chat's is still running: a wake now is a preview, and nothing is marked read.
+    await hook(s.env, "UserPromptSubmit", { prompt: "go" });
+    await hook(s.env, "PostToolUse");
+    await hook(s.env, "UserPromptSubmit", { ...helper, prompt: "help" });
+    await hook(s.env, "Stop", helper);
+    await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
+    expect((await watch(s.env).done).err).toContain("Read them with get_messages");
+    await stop(s.env, true);
+    expect(unread(s)).toHaveLength(1);
+
+    // It starts and ends right after this chat was shown mail: it is not shown that mail, and doesn't mark it read or unshown.
+    expect((await stop(s.env)).out).toContain("  > prod is down");
+    await hook(s.env, "SessionStart", { ...helper, source: "startup" });
+    expect((await hook(s.env, "Stop", helper)).out).toBe("");
+    expect(unread(s)).toHaveLength(1);
+    await hook(s.env, "PostToolUse");
+    expect(unread(s)).toEqual([]);
+    expect((await stop(s.env)).out).toBe("");
+  });
+
+  it("mail shown to a chat that then vanished is offered to the seat's next chat", () => {
+    const s = setup("Full Vanished Org");
+    noteMailShown(s.state, s.mail, "gone", { shown: ["m1"] });
+    noteTurn(s.state, s.seat, "gone", "running");
+    expect(readMailShown(s.state, s.mail, SESSION).seen.has("m1")).toBe(true);
+    expect(idleSession(s.state, s.seat, SESSION)).toBeNull();
+    const now = Date.now;
+    Date.now = () => now() + 61 * 60_000;
+    try {
+      expect(readMailShown(s.state, s.mail, SESSION).seen.has("m1")).toBe(false);
+      expect(idleSession(s.state, s.seat, SESSION)).toBe(SESSION);
+    } finally { Date.now = now; }
   });
 
   it("the seat is the host session, else the session; the shown list is also per project", () => {
@@ -258,7 +299,7 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
 
   it("a state folder that cannot be written falls back to a preview", () => {
     const s = setup("Full State Org");
-    expect(writeMailShown(path.join(s.state, "\0bad"), SESSION, { pending: ["a"], done: [] })).toBe(false);
+    expect(noteMailShown(path.join(s.state, "\0bad"), s.mail, SESSION, { shown: ["a"] })).toBe(false);
   });
 });
 
@@ -387,9 +428,10 @@ describe("replies and digests", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     await stop(env, true);
     expect((await hook(env, "UserPromptSubmit", { prompt: "hi" })).out).not.toContain("asked you a question");
     const { readdirSync, readFileSync, writeFileSync } = await import("node:fs");
-    const file = path.join(s.state, readdirSync(s.state).find((f) => f.startsWith("opencadre-mail-shown-"))!);
+    const folder = path.join(s.state, readdirSync(s.state).find((f) => f.startsWith("opencadre-mail-shown-"))!);
+    const file = path.join(folder, readdirSync(folder)[0]);
     const saved = JSON.parse(readFileSync(file, "utf8"));
-    writeFileSync(file, JSON.stringify({ ...saved, at: Object.fromEntries(saved.done.map((id: string) => [id, Date.now() - 16 * 60_000])) }));
+    writeFileSync(file, JSON.stringify({ ...saved, done: Object.fromEntries(Object.keys(saved.done).map((id) => [id, Date.now() - 16 * 60_000])) }));
     expect((await hook(env, "UserPromptSubmit", { prompt: "hi" })).out).toContain("asked you a question");
   });
 
