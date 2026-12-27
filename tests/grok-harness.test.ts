@@ -41,7 +41,7 @@ describe("Grok Build, installed by connect", { timeout: 120_000 }, () => {
     expect(toml).toContain(`[mcp_servers.opencadre-session]\ncommand = "node"\nargs = [${JSON.stringify(path.join(bin, "opencadre-mcp.mjs"))}, "--client", "grok"]`);
     const hooks = JSON.parse(readFileSync(path.join(home, ".grok", "hooks", "opencadre.json"), "utf8")).hooks;
     expect(hooks.PreToolUse).toEqual([{ matcher: "^(run_terminal_command|monitor)$", hooks: [{ type: "command", command: `node "${path.join(bin, "opencadre-approval-gate.mjs")}" --client grok`, timeout: 600 }] }]);
-    expect(Object.keys(hooks).sort()).toEqual(["PostToolUse", "PreToolUse", "Stop"]);
+    expect(Object.keys(hooks).sort()).toEqual(["PermissionDenied", "PostToolUse", "PreToolUse", "Stop"]);
     expect(hostGateInstalled("grok", { home, env: env() })).toBe(true);
   });
 

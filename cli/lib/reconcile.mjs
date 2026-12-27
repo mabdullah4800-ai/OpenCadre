@@ -232,6 +232,8 @@ function planHooksPart({ home, client, binDir }) {
       const n = counts.get(base) ?? 0;
       counts.set(base, n + 1);
       if (beforeKeys.has(`${base}|${n}`)) return true;
+      // Newer than most installs, and it only listens: without it closing-message answers stay off in auto mode.
+      if (event === "PermissionDenied") return true;
       missing.push({ event, id });
       return false;
     };
