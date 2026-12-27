@@ -31,7 +31,7 @@
 // rather than being read as empty. Four statuses can carry an item, so the cap is reached only by 16+ package deploys
 // inside one day.
 import { db } from "./db.js";
-import { connectorHealth, type ConnectorStatus } from "./connector-health.js";
+import { connectorHealth, upgradedEverywhere, type ConnectorStatus } from "./connector-health.js";
 import { cliAliasUrl, currentCliPackage } from "./cli-package.js";
 import { publicHubUrl } from "./public-url.js";
 import { emitEvent } from "./events.js";
@@ -126,7 +126,7 @@ export function maybeEmitConnectorItem(orgId: string, agentId: string, now = Dat
   });
   if (!ITEM_STATUSES.has(health.status)) return null;
   const optional = OPTIONAL_STATUSES.has(health.status);
-  if (optional && updatesOff) return null;
+  if (optional && (updatesOff || upgradedEverywhere(row.connector_reports, build.ok ? build.build.helpers : null, now))) return null;
   const text = connectorItemText(health.status, `npx -y ${cliAliasUrl(publicHubUrl(), pkg.stamp)}`, health.requiredFeature);
   if (!text) return null;
   const key = optional ? OPTIONAL_KEY : `${pkg.stamp}:${health.status}`;

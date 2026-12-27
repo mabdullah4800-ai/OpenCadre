@@ -120,16 +120,22 @@ function render(after: number, items: AwarenessItem[], background: AwarenessDige
   ].filter(Boolean);
 
   const lines = [header];
-  const budget = DIGEST_MAX_CHARS - footer.join("\n").length - 40; // room for the "+N more" line
+  const lineOf = (item: AwarenessItem) => `[P${item.priority}] #${item.seq} ${item.summary}`;
+  // An update notice is claimed for a week when it is made (src/connector-digest.ts), so its room is kept: trimmed from
+  // a busy digest, it would reach nobody.
+  const notice = items.find((i) => i.type === "connector.notice");
+  const budget = DIGEST_MAX_CHARS - footer.join("\n").length - 40 - (notice ? lineOf(notice).length + 1 : 0); // room for the "+N more" line
   let used = header.length;
-  let shown = 0;
+  let shown = notice ? 1 : 0;
   for (const item of items) {
-    const line = `[P${item.priority}] #${item.seq} ${item.summary}`;
+    if (item === notice) continue;
+    const line = lineOf(item);
     if (used + line.length + 1 > budget) break;
     lines.push(line);
     used += line.length + 1;
     shown++;
   }
+  if (notice) lines.push(lineOf(notice));
   if (shown < items.length) lines.push(`+${items.length - shown} more (see pull_events)`);
   return [...lines, ...footer].join("\n");
 }

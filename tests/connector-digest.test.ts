@@ -21,6 +21,7 @@ process.env.OPENCADRE_CONNECT_REDEEM_PER_MIN = "1000";
 
 const { app } = await import("../src/rest.js");
 const { db } = await import("../src/db.js");
+const { emitEvent } = await import("../src/events.js");
 const { createOrganization, registerAgent } = await import("../src/service.js");
 const { assignPlan } = await import("../src/billing.js");
 const { currentCliPackage } = await import("../src/cli-package.js");
@@ -280,6 +281,26 @@ describe("the connector item: an optional update once a week per computer, the r
     expect(connectorItems(ws.orgId, agent)).toEqual([]);
     await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ integrity: "modified-or-missing" }) });
     expect((await ask()).body.text).toContain("modified or missing");
+  });
+
+  it("is printed even when a busy digest has no room for everything", async () => {
+    const ws = await workspace("E1b busy");
+    const c = await computer(ws);
+    const agent = await join(c, "busy");
+    for (let i = 0; i < 12; i++) emitEvent({ orgId: ws.orgId, type: "approval.withdrawn", subjectType: "agent", subjectId: agent, targetAgentId: agent, payload: { action: `${i} ${"x".repeat(150)}` } });
+    const { text } = (await digest(c, "busy")).body;
+    expect(text).toContain("tell your user once");
+    expect(text).toMatch(/\+\d+ more/);
+    expect(text.length).toBeLessThanOrEqual(1200);
+  });
+
+  it("a computer that has just been upgraded is not told to upgrade by its older report", async () => {
+    const ws = await workspace("E1b upgraded");
+    const c = await computer(ws);
+    const agent = await join(c, "new");
+    await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ bundleId: "1".repeat(12), helpers: { "opencadre-config.mjs": H("f") } }) });
+    await call("POST", "/v1/devices/connector-build", { key: c.credential, body: report({ bundleId: "2".repeat(12), helpers: TARGET_HELPERS }) });
+    expect(maybeEmitConnectorItem(ws.orgId, agent)).toBeNull();
   });
 
   it("simultaneous chats on one computer: exactly one carries the item", async () => {

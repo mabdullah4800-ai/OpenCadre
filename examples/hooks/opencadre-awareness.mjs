@@ -402,9 +402,14 @@ const updateText = async () => {
   ]);
   return typeof text === "string" ? text : "";
 };
-const withUpdate = async (text) => [text, await updateText()].filter(Boolean).join("\n\n");
+/** `lost`: the hub refuses this computer or cannot be reached, so no digest will tell it anything. */
+const withUpdate = async (text, lost = false) => {
+  if (source !== "device" || lost) return [text, await updateText()].filter(Boolean).join("\n\n");
+  await reportBuild(await advisory());
+  return text;
+};
 /** A digest, and who tells the user about an update: the hub, inside the digest, for a connected computer
- * (src/connector-digest.ts), or this hook for a named agent, which the hub cannot tie to one. Never both. The build is
+ * (src/connector-digest.ts), or this hook for a named agent, which the hub cannot tie to one. The build is
  * reported first, so the hub judges what is installed now; `updates` is this computer's opt-out, sent with the request. */
 let updates = {};
 const withDigest = async (read) => {
@@ -494,7 +499,7 @@ const refuseIdentity = async (err) => {
   }
   writeIdentityRetry({});
   const reason = err.status ? `HTTP ${err.status}` : "hub unreachable";
-  inject(event, await withUpdate(`OpenCadre: could not verify this session's identity (${reason}); do not send fleet messages until the operator fixes the key.`));
+  inject(event, await withUpdate(`OpenCadre: could not verify this session's identity (${reason}); do not send fleet messages until the operator fixes the key.`, true));
 };
 
 if (event === "SessionStart") {
@@ -508,7 +513,7 @@ if (event === "SessionStart") {
     if (err instanceof CleanExit) throw err;
     if (err.ambiguous) inject(event, await withUpdate(AMBIGUITY_TEXT));
     // No session yet (a helper process, or a chat whose proxy hasn't started): say nothing; the first prompt tries again.
-    if (err.noSession) { const update = await updateText(); if (update) inject(event, update); silent(); }
+    if (err.noSession) { const update = await withUpdate(""); if (update) inject(event, update); silent(); }
     await refuseIdentity(err);
   }
   const text = await withDigest(() => identityText(me));

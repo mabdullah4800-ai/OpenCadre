@@ -6,12 +6,14 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELPERS, installTransform, helperSource } from "../cli/lib/helpers.mjs";
+import { NO_SESSION_ERROR } from "../scripts/opencadre-config.mjs";
 import { SPAWN_TEST_TIMEOUT_MS } from "./helpers/spawn.js";
 
 let server: http.Server;
 let base: string;
 let credentialSeenOnManifest = false;
 let manifestReads = 0;
+let noSession = false;
 let deviceCalls: Array<{ path: string; updates: unknown }> = [];
 const stamp = "abcdef012345";
 beforeAll(async () => {
@@ -21,6 +23,9 @@ beforeAll(async () => {
       credentialSeenOnManifest ||= Boolean(req.headers.authorization);
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ tarball: { stamp, sha256: stamp + "a".repeat(52), bytes: 4096, url: `${base}/cli/${stamp}/opencadre-cli.tgz` }, command: `npx -y ${base}/cli/${stamp}/opencadre-cli.tgz connect --upgrade`, helpers: { "opencadre-awareness.mjs": "f".repeat(64) } }));
+    } else if (noSession && req.url === "/v1/me") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: NO_SESSION_ERROR }));
     } else if (String(req.headers.authorization).startsWith("Bearer dev_")) {
       deviceCalls.push({ path: req.url!.split("?")[0], updates: req.headers["x-opencadre-updates"] });
       res.setHeader("Content-Type", "application/json");
@@ -107,6 +112,12 @@ describe("installed awareness announces upgrades without working identity", { ti
     expect(paths.indexOf("/v1/devices/connector-build")).toBeGreaterThanOrEqual(0);
     expect(paths.indexOf("/v1/devices/connector-build")).toBeLessThan(paths.indexOf("/v1/awareness"));
     expect(deviceCalls.find((c) => c.path === "/v1/awareness")!.updates).toBe(policy === "off" ? "off" : undefined);
+    // A chat whose connector has not started yet: the hub will tell it at its first prompt, so the hook stays silent.
+    noSession = true;
+    try {
+      expect(await run("SessionStart", f, { OPENCADRE_URL: "", OPENCADRE_KEY: "", CLAUDE_CODE_SESSION_ID: "notice-early" })).toBe("");
+      expect(manifestReads).toBe(before);
+    } finally { noSession = false; }
   });
   it("does not generate a stop continuation for an update", async () => {
     const before = manifestReads;

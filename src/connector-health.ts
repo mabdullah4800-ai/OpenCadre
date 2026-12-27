@@ -138,6 +138,16 @@ export interface ConnectorHealthInputs {
   compat?: CompatPolicy | null;
 }
 
+/** Whether every installation this computer reported has reported the hub's build. An older report beside that one is
+ * from before the upgrade, or from a chat still open since: a restart, not an update. The console still shows both. */
+export function upgradedEverywhere(raw: string | null, target: unknown, now: number): boolean {
+  if (!validHelperHashes(target)) return false;
+  const reports = recentReports(raw, now);
+  const matches = (r: StoredReport) => r.integrity === "matches-metadata" && !Object.keys(target).some((name) => r.helpers![name] !== target[name]);
+  const current = new Set(reports.filter(matches).map((r) => r.installationId));
+  return reports.length > 0 && reports.every((r) => current.has(r.installationId));
+}
+
 export function connectorHealth(raw: string | null, target: unknown, now: number, inputs: ConnectorHealthInputs = {}) {
   const reports = recentReports(raw, now);
   const policy = inputs.compat ?? null;
