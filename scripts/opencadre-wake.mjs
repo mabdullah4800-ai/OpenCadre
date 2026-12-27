@@ -37,7 +37,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { HOST_SESSION_HEADER, isBillingReadOnly, isProjectNotEnabled, NO_SESSION_ERROR, noteTurn, projectIdentity, readDeviceCredential, readMailShown, readTurn, resolveHub, resolveNamedAgent, RESOLVE_ONLY_HEADER, scopedSessionId, SESSION_HEADER, systemTool, writeMailShown } from "./opencadre-config.mjs";
+import { chatSeat, HOST_SESSION_HEADER, isBillingReadOnly, isProjectNotEnabled, mailSeat, NO_SESSION_ERROR, noteTurn, projectIdentity, readDeviceCredential, readMailShown, readTurn, resolveHub, resolveNamedAgent, RESOLVE_ONLY_HEADER, SESSION_HEADER, systemTool, writeMailShown } from "./opencadre-config.mjs";
 import { fullMailNote, mailInFull, needsAgent, REPLY_RULE } from "./pure-ack.mjs";
 import { foreignHost, silenceFor } from "./opencadre-hook-dialect.mjs";
 
@@ -158,7 +158,10 @@ const deliveredFile = join(process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir()
 // Mail is written out whole only for a chat whose Stop hook can later prove it was seen (scripts/opencadre-config.mjs,
 // readMailShown): a rewake with a session id. Same folder as that hook's state.
 const shownDir = process.env.OPENCADRE_AWARENESS_STATE_DIR || tmpdir();
-const shownSession = REWAKE && typeof payload.session_id === "string" && payload.session_id ? scopedSessionId(client ?? "claude-code", payload.session_id) : null;
+const canShow = REWAKE && typeof payload.session_id === "string" && payload.session_id !== "";
+// Functions, because the identity is read again while this waits.
+const turnSeat = () => chatSeat(KEY, SESSION_HEADERS);
+const shownSeat = () => mailSeat(KEY, SESSION_HEADERS);
 const lockFile = join(stateDir, `wake-${keyHash}.lock`);
 // One JSON line per wake, per seat. The cursor file cannot carry this: it holds only the LAST wake
 // (`lastWakeAt` is overwritten every time) and nothing else on disk records a wake at all, which made
@@ -749,12 +752,12 @@ function deliverWake(waking, urgent, unread) {
       }
     }
     // Noted before the text is sent: mail told to the chat but not noted would only be shown twice, never lost.
-    if (shownSession && unread && readTurn(shownDir, shownSession) === "idle") {
+    if (canShow && unread && readTurn(shownDir, turnSeat()) === "idle") {
       full = mailInFull(unread);
-      const shown = full && readMailShown(shownDir, shownSession);
-      if (full && !writeMailShown(shownDir, shownSession, { ...shown, pending: [...shown.pending, ...unread.map((m) => m.id)] })) full = null;
+      const shown = full && readMailShown(shownDir, shownSeat());
+      if (full && !writeMailShown(shownDir, shownSeat(), { ...shown, pending: [...shown.pending, ...unread.map((m) => m.id)] })) full = null;
     }
-    if (shownSession) noteTurn(shownDir, shownSession, "running"); // this wake starts one
+    if (canShow) noteTurn(shownDir, turnSeat(), "running"); // this wake starts one
     recordWake(waking.length, urgent);
   });
   if (outcome === "deferred") return "deferred";
@@ -797,11 +800,11 @@ const pollHeaders = () => ({ authorization: `Bearer ${KEY}`, ...SESSION_HEADERS,
 async function stillWaiting(waking) {
   // The awareness Stop hook starts at the same moment and may be writing this very mail into the chat: let it finish.
   const settleMs = 1500 - process.uptime() * 1000;
-  if (shownSession && payload.stop_hook_active === false && settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
-  while (shownSession && readTurn(shownDir, shownSession) === "stopping") await new Promise((r) => setTimeout(r, 100));
+  if (canShow && payload.stop_hook_active === false && settleMs > 0) await new Promise((r) => setTimeout(r, settleMs));
+  while (canShow && readTurn(shownDir, turnSeat()) === "stopping") await new Promise((r) => setTimeout(r, 100));
   // Read on each use: the Stop hook may note mail while the request below is out.
   const notShown = (list) => {
-    const shown = shownSession ? readMailShown(shownDir, shownSession) : { pending: [], done: [] };
+    const shown = canShow ? readMailShown(shownDir, shownSeat()) : { pending: [], done: [] };
     const seen = new Set([...shown.pending, ...shown.done]);
     return list.filter((m) => !seen.has(m.id));
   };

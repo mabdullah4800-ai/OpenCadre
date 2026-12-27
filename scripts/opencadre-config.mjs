@@ -1625,21 +1625,34 @@ export function composeGateConfig({ home = {}, envFile = {}, repo = {}, env = {}
 // model step). The mail stays unread on the hub until this chat's NEXT turn end proves a turn ran after it was shown:
 // only then does the awareness Stop hook mark it read. `pending` = shown, not proven; `done` = marked read. A chat that
 // is restarted first drops `pending`, so the mail is offered again. Ids only, never text.
-const mailShownFile = (dir, sessionId) => join(dir, `opencadre-mail-shown-${createHash("sha256").update(String(sessionId)).digest("hex").slice(0, 24)}.json`);
+//
+// Both files here are named by the chat's SEAT, which the Stop hook and the wake watcher compute alike: the key plus the
+// host session id (else the session id). A watcher outlives /clear, which changes the session id but not the seat. The
+// mail list is also per project, because a chat on a connected computer is another agent, with other mail, in each one.
+export const chatSeat = (key, headers = {}) => `${key}\n${headers[HOST_SESSION_HEADER] || headers[SESSION_HEADER] || ""}`;
+export const mailSeat = (key, headers = {}) => `${chatSeat(key, headers)}\n${headers[PROJECT_HEADER] || ""}`;
+const JUST_MARKED_MS = 15 * 60_000;
+const mailShownFile = (dir, seat) => join(dir, `opencadre-mail-shown-${createHash("sha256").update(String(seat)).digest("hex").slice(0, 24)}.json`);
 const idList = (v) => (Array.isArray(v) ? v.filter((id) => typeof id === "string") : []);
-export function readMailShown(dir, sessionId) {
+export function readMailShown(dir, seat) {
   try {
-    const saved = JSON.parse(readFileSync(mailShownFile(dir, sessionId), "utf8"));
-    return { pending: idList(saved?.pending), done: idList(saved?.done) };
+    const saved = JSON.parse(readFileSync(mailShownFile(dir, seat), "utf8"));
+    const done = idList(saved?.done), at = saved?.at ?? {};
+    return { pending: idList(saved?.pending), done, justMarked: done.filter((id) => Date.now() - at[id] < JUST_MARKED_MS) };
   } catch {
-    return { pending: [], done: [] };
+    return { pending: [], done: [], justMarked: [] };
   }
 }
 /** Returns false when it could not be saved: the caller must then not claim the mail was shown in full. */
-export function writeMailShown(dir, sessionId, { pending, done }) {
+export function writeMailShown(dir, seat, { pending, done }) {
   try {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(mailShownFile(dir, sessionId), JSON.stringify({ pending: [...new Set(pending)].slice(-200), done: [...new Set(done)].slice(-200) }), { mode: 0o600 });
+    const before = readMailShown(dir, seat), old = new Set(before.done);
+    let was = {};
+    try { was = JSON.parse(readFileSync(mailShownFile(dir, seat), "utf8")).at ?? {}; } catch { /* first write */ }
+    const ids = [...new Set(done)].slice(-200);
+    const at = Object.fromEntries(ids.map((id) => [id, old.has(id) ? was[id] ?? 0 : Date.now()]));
+    writeFileSync(mailShownFile(dir, seat), JSON.stringify({ pending: [...new Set(pending)].slice(-200), done: ids, at }), { mode: 0o600 });
     return true;
   } catch {
     return false;
@@ -1650,19 +1663,19 @@ export function writeMailShown(dir, sessionId, { pending, done }) {
 // counted as seen at the next turn end) only while the chat is idle: a wake that lands in a running turn is queued by the
 // client, and that turn's own end would prove nothing. The awareness hook writes it: "running" when a prompt or a tool
 // call shows a turn, "stopping" while its Stop hook decides, then "idle", or "running" if it kept the turn going.
-const turnFile = (dir, sessionId) => join(dir, `opencadre-turn-${createHash("sha256").update(String(sessionId)).digest("hex").slice(0, 24)}.json`);
+const turnFile = (dir, seat) => join(dir, `opencadre-turn-${createHash("sha256").update(String(seat)).digest("hex").slice(0, 24)}.json`);
 const STOPPING_MAX_MS = 12_000; // longer than the hook's own 10 s limit: after that it was killed, and the turn is over
-export function readTurn(dir, sessionId) {
+export function readTurn(dir, seat) {
   try {
-    const { state, at } = JSON.parse(readFileSync(turnFile(dir, sessionId), "utf8"));
+    const { state, at } = JSON.parse(readFileSync(turnFile(dir, seat), "utf8"));
     return state === "stopping" && !(Date.now() - at < STOPPING_MAX_MS) ? "idle" : state;
   } catch {
     return undefined; // unknown: never treated as idle
   }
 }
-export function noteTurn(dir, sessionId, state) {
+export function noteTurn(dir, seat, state) {
   try {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(turnFile(dir, sessionId), JSON.stringify({ state, at: Date.now() }), { mode: 0o600 });
+    writeFileSync(turnFile(dir, seat), JSON.stringify({ state, at: Date.now() }), { mode: 0o600 });
   } catch { /* unknown: the watcher sends a preview */ }
 }

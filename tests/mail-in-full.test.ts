@@ -6,7 +6,7 @@ import path from "node:path";
 import { app } from "../src/rest.js";
 import { getAwareness } from "../src/awareness.js";
 import { askClarification, createOrganization, getMessages, registerAgent, reply, sendMessage } from "../src/service.js";
-import { noteTurn, readMailShown, readTurn, writeMailShown } from "../scripts/opencadre-config.mjs";
+import { chatSeat, mailSeat, noteTurn, readMailShown, readTurn, writeMailShown } from "../scripts/opencadre-config.mjs";
 import { mailInFull, needsAgent } from "../scripts/pure-ack.mjs";
 import { SPAWN_TEST_TIMEOUT_MS, waitFor } from "./helpers/spawn.js";
 import { tmpDir } from "./helpers/tmp.js";
@@ -37,10 +37,11 @@ function setup(name: string) {
   const me = registerAgent(orgId, "Reader");
   const peer = registerAgent(orgId, "Sender");
   const state = tmpDir("mail-full-");
-  noteTurn(state, SESSION, "idle"); // as after a turn that ended
+  const seat = chatSeat(me.apiKey), mail = mailSeat(me.apiKey);
+  noteTurn(state, seat, "idle"); // as after a turn that ended
   const env = { OPENCADRE_URL: baseUrl, OPENCADRE_KEY: me.apiKey, OPENCADRE_WAIT_SECONDS: "1", OPENCADRE_WAKE_STATE_DIR: state, OPENCADRE_AWARENESS_STATE_DIR: state,
     OPENCADRE_HOOK_HOME: tmpDir("mail-home-"), CLAUDE_CODE_SESSION_ID: "", CLAUDE_CODE_HOST_SESSION_ID: "", CLAUDE_CODE_SESSION_ATTENDED: "1" };
-  return { orgId, state, env, me: { id: me.agentId, name: "Reader" }, peer: { id: peer.agentId, name: "Sender" } };
+  return { orgId, state, seat, mail, env, me: { id: me.agentId, name: "Reader" }, peer: { id: peer.agentId, name: "Sender" } };
 }
 type Env = Record<string, string>;
 function run(script: string, args: string[], env: Env, payload: object, killAfterMs = 20_000) {
@@ -131,9 +132,9 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     await sendMessage(s.orgId, s.peer, "Reader", "please rebase");
     await watch(s.env).done;
     await hook(s.env, "SessionStart", { source: "compact" });
-    expect(readMailShown(s.state, SESSION).pending).toHaveLength(1);
+    expect(readMailShown(s.state, s.mail).pending).toHaveLength(1);
     await hook(s.env, "SessionStart", { source: "resume" });
-    expect(readMailShown(s.state, SESSION).pending).toEqual([]);
+    expect(readMailShown(s.state, s.mail).pending).toEqual([]);
     expect((await stop(s.env)).out).toContain("please rebase");
   });
 
@@ -177,12 +178,12 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
   it("a wake that lands in a running turn is a preview, and that turn's end marks nothing read", async () => {
     const s = setup("Full Busy Org");
     await hook(s.env, "UserPromptSubmit", { prompt: "go" });
-    expect(readTurn(s.state, SESSION)).toBe("running");
+    expect(readTurn(s.state, s.seat)).toBe("running");
     await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
     expect((await watch(s.env).done).err).toContain("Read them with get_messages");
     await stop(s.env, true);
     expect(unread(s)).toEqual(["prod is down"]);
-    expect(readTurn(s.state, SESSION)).toBe("idle");
+    expect(readTurn(s.state, s.seat)).toBe("idle");
   });
 
   it("a Stop hook that was killed does not block the watcher for good", () => {
@@ -208,6 +209,42 @@ describe("mail shown in full", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
       watcher.child.kill();
       await watcher.done;
     } finally { delayMs = 0; }
+  });
+
+  it("the turn's first tool call marks it read, even inside the digest throttle, so a long turn does not look unread", async () => {
+    const s = setup("Full Tool Org");
+    await hook(s.env, "PostToolUse"); // starts the 60 s throttle
+    await stop(s.env);
+    await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
+    await watch(s.env).done;
+    expect(unread(s)).toHaveLength(1);
+    expect(await hook(s.env, "PostToolUse", { agent_id: "a1" })).toMatchObject({ code: 0, out: "" });
+    expect(unread(s)).toHaveLength(1); // a subagent proves nothing
+    expect(await hook(s.env, "PostToolUse")).toMatchObject({ code: 0, out: "" });
+    expect(unread(s)).toEqual([]);
+  });
+
+  it("after /clear the old watcher still knows whether the chat is in a turn, and shares the shown list", async () => {
+    const s = setup("Full Clear Org");
+    const watcher = watch(s.env); // started by the chat's old session
+    await sleep(1000);
+    const fresh = { session_id: "chat-2" };
+    await hook(s.env, "SessionStart", { ...fresh, source: "clear" });
+    await hook(s.env, "UserPromptSubmit", { ...fresh, prompt: "go" });
+    await sendMessage(s.orgId, s.peer, "Reader", "prod is down", "high");
+    expect((await watcher.done).err).toContain("Read them with get_messages");
+    await stop(s.env, true); // the turn ends
+    const next = watch(s.env, { ...fresh, hook_event_name: "Stop", stop_hook_active: true });
+    await sendMessage(s.orgId, s.peer, "Reader", "still down", "high");
+    expect((await next.done).err).toContain("  > still down");
+    expect((await hook(s.env, "Stop", { ...fresh, stop_hook_active: false })).out).toBe("");
+  });
+
+  it("the seat is the host session, else the session; the shown list is also per project", () => {
+    const h = (host: string | undefined, session: string, project: string) => ({ ...(host && { "x-opencadre-host-session": host }), "x-opencadre-session": session, "x-opencadre-project": project });
+    expect(chatSeat("k", h("host", "s1", "a"))).toBe(chatSeat("k", h("host", "s2", "b")));
+    expect(chatSeat("k", h(undefined, "s1", "a"))).not.toBe(chatSeat("k", h(undefined, "s2", "a")));
+    expect(mailSeat("k", h("host", "s1", "a"))).not.toBe(mailSeat("k", h("host", "s1", "b")));
   });
 
   it("Cursor's second stop marks it read", async () => {
@@ -327,6 +364,33 @@ describe("replies and digests", { timeout: SPAWN_TEST_TIMEOUT_MS }, () => {
     expect(first).not.toContain("sent you a message");
     for (const t of threads) reply(s.orgId, s.me, t, "main");
     expect((await hook(env, "PostToolUse")).out).toContain("Sender sent you a message");
+  });
+
+  it("new items behind a full digest are told once: the '+N more' grows", async () => {
+    const s = setup("Digest Behind Org");
+    const env = { ...s.env, OPENCADRE_AWARENESS_MIN_INTERVAL: "0" };
+    for (let i = 0; i < 20; i++) void askClarification(s.orgId, s.peer, "Reader", `which branch for part ${i}?`, 1, "medium");
+    await sleep(200);
+    const more = async () => /\+(\d+) more/.exec((await hook(env, "PostToolUse")).out)?.[1];
+    const first = Number(await more());
+    expect(await more()).toBeUndefined();
+    await sendMessage(s.orgId, s.peer, "Reader", "stop, prod is down", "high");
+    expect(Number(await more())).toBe(first + 1);
+    expect(await more()).toBeUndefined();
+  });
+
+  it("a question shown in full but not answered comes back later", async () => {
+    const s = setup("Digest Unanswered Org");
+    const env = { ...s.env, OPENCADRE_AWARENESS_MIN_INTERVAL: "0" };
+    await askClarification(s.orgId, s.peer, "Reader", "which branch?", 1, "medium");
+    expect((await stop(env)).out).toContain("  > which branch?");
+    await stop(env, true);
+    expect((await hook(env, "UserPromptSubmit", { prompt: "hi" })).out).not.toContain("asked you a question");
+    const { readdirSync, readFileSync, writeFileSync } = await import("node:fs");
+    const file = path.join(s.state, readdirSync(s.state).find((f) => f.startsWith("opencadre-mail-shown-"))!);
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...saved, at: Object.fromEntries(saved.done.map((id: string) => [id, Date.now() - 16 * 60_000])) }));
+    expect((await hook(env, "UserPromptSubmit", { prompt: "hi" })).out).toContain("asked you a question");
   });
 
   it("a subagent's tool call is told nothing, so the chat itself still is", async () => {
