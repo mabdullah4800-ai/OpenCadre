@@ -118,6 +118,7 @@ function loadConsole(fetchMock: unknown, mutate: (src: string) => string = (s) =
 
 class FakeSocket { readyState = 0; close() {} }
 beforeEach(() => {
+  expect(openConsoles, "an earlier test left its console running").toHaveLength(0);
   let html = INDEX_HTML.replace(/<link[^>]*>/gi, "").replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "");
   document.documentElement.innerHTML = html;
   window.localStorage.clear();

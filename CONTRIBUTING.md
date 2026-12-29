@@ -57,7 +57,7 @@ You will also see comments in the code that point at files that are not here: do
 
 ## Good places to start
 
-- **macOS and Windows on ARM.** The extended CI matrix has failing tests on both. Reproducing and explaining them is useful even without a fix.
+- **Slow machines.** A few console tests have timed out on the Intel Mac runner, such as `tests/console-task-paging.test.ts`. Making them depend less on the machine's speed is useful.
 - The two largest files, `public/app/app.js` and `src/rest.ts`, would benefit from being split into modules.
 - `src/db-postgres.ts` mirrors the schema, but the hub runs on SQLite only. Wiring Postgres in is open work.
 - Architecture documentation written for outside readers.

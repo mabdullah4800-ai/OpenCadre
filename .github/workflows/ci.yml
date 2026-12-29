@@ -37,7 +37,7 @@ jobs:
   # and by hand (Actions tab -> CI -> Run workflow). Labels are GitHub's documented standard runners
   # for private repositories (docs.github.com/en/actions/reference/runners/github-hosted-runners).
   # 32-bit ARM Linux (armv7l) has no GitHub-hosted runner, so it is not covered here. Nor is 32-bit Windows: TypeScript 7
-  # and rolldown (which vitest runs on) publish no win32-ia32 build, so neither the type check nor the tests can start there.
+  # and rolldown (which vitest runs on) no longer publish a win32-ia32 build, so neither the type check nor the tests can start there.
   platforms:
     name: platforms (${{ matrix.label }})
     if: github.event_name != 'pull_request'
