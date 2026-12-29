@@ -234,6 +234,26 @@ describe("with the real connect", { timeout: 120_000 }, () => {
     };
   };
 
+  it("says what each tool needs first on every run, and gives a repository its own setting", async () => {
+    const home = homeWith("claude", "codex");
+    await run({}, { home, connect: real(home) });
+    const again = await run({}, { home });
+    expect(again.notes).toContain("already connected");
+    expect(again.notes).toContain("Until you do, risky commands in Codex do not wait for your OK.");
+    expect(again.notes).toContain("A project with its own setting");
+
+    const repo = tmpDir("oc-setup-repo-");
+    mkdirSync(path.join(repo, ".git"));
+    writeFileSync(path.join(repo, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/example/loose.git\n');
+    const call = await console_();
+    const { workspaces } = await call("GET", "/v1/auth/me") as { workspaces: { orgId: string }[] };
+    await call("PUT", "/v1/clearance-policy", { project: "https://github.com/example/loose.git", mode: "notify" }, workspaces[0].orgId);
+    const loose = await run({}, { home, folder: repo, connect: real(home) });
+    expect(loose.connected).toEqual(["claude-code", "codex"]);
+    expect(loose.notes).toContain("Risky commands there are recorded and run");
+    expect(loose.notes).not.toContain("Risky commands there wait");
+  });
+
   it("connect says so when the folder it ran in could not be turned on", async () => {
     const home = homeWith("claude");
     const folder = path.join(tmpDir("oc-setup-name-"), "我的项目");

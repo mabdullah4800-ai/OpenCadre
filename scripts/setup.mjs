@@ -211,6 +211,8 @@ const MODE_NOTE = {
   notify: "Risky commands there are recorded and run. To make them wait for you, choose Ask under Settings > Safety.",
   off: "Risky commands there run without being recorded. To make them wait for you, choose Ask under Settings > Safety.",
 };
+/** What to tell someone about risky commands in `tools`, with what each tool needs first. */
+const modeNotes = ({ mode }, tools) => [MODE_NOTE[mode], ...(mode === "ask" || mode === "strict" ? tools.map((t) => FIRST[t]).filter(Boolean) : [])];
 /** The same, when nothing was connected: a setting, not something that is happening. */
 const MODE_LATER = {
   ask: "Once an AI tool is connected, its risky commands will wait for your OK.",
@@ -277,8 +279,9 @@ export async function firstRun({ base, address, link, ask, say, folder: chosen, 
     const folders = computer && (await asComputer(base, stored.credential, "/v1/devices/projects"))?.projects;
     const missing = folders?.length ? found.filter((t) => !computer.tools?.includes(t)) : found;
     if (missing.length === 0 && chosen === undefined) {
-      notes.push(`${names(found)} ${found.length === 1 ? "is" : "are"} already connected, in the folders turned on under Settings > Projects. To add one, run this again with --folder and that folder.`);
-      return end(MODE_NOTE[policy.mode]);
+      notes.push(`${names(found)} ${found.length === 1 ? "is" : "are"} already connected, in the folders turned on under Settings > Projects. To add one, or to set a tool up again after resetting it, run this again with --folder and the folder.`);
+      notes.push(...modeNotes(policy, found), "A project with its own setting under Settings > Safety keeps it.");
+      return end();
     }
     const asking = missing.length ? missing : found;
     if (!await ask.yes(`\nFound ${names(asking)}. Connect ${asking.length === 1 ? "it" : "them"}? Changed settings files are backed up first.`)) {
@@ -298,8 +301,11 @@ export async function firstRun({ base, address, link, ask, say, folder: chosen, 
     }
     const { tools, project } = result;
     if (project) {
-      notes.push(`Connected ${names(tools)} in ${folder}. Restart ${tools.length === 1 ? "it" : "them"}, then open a chat in that folder.`, MODE_NOTE[policy.mode]);
-      if (policy.mode === "ask" || policy.mode === "strict") notes.push(...tools.map((t) => FIRST[t]).filter(Boolean));
+      notes.push(`Connected ${names(tools)} in ${folder}. Restart ${tools.length === 1 ? "it" : "them"}, then open a chat in that folder.`);
+      // A repository can have a setting of its own, by the same key the approval gate asks with.
+      const [key] = Object.values(projectHeaders(folder));
+      if (key?.includes("/")) ({ policy } = await call("GET", `/v1/clearance-policy?project=${encodeURIComponent(key)}`, undefined, workspace.orgId));
+      notes.push(...modeNotes(policy, tools));
     } else {
       notes.push(`${names(tools)} ${tools.length === 1 ? "was" : "were"} set up, but ${folder} could not be turned on. Until it is, risky commands there run without asking you.`);
     }
