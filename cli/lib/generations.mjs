@@ -546,11 +546,13 @@ function manifestFor(plan, now) {
  * helpers whose running copy differs from this CLI's; `edited` names entry slots a normal upgrade would refuse. */
 export function driftReport(bin, { target = cliBuild() } = {}) {
   const plan = planInstall(bin, { target, pruneBackups: false });
+  const present = plan.previous !== null || plan.slots.some((s) => s.cls !== "missing");
   return {
-    stale: plan.changed,
+    stale: present ? plan.changed : [],
     edited: plan.refused,
-    missing: plan.slots.filter((s) => s.cls === "missing").map((s) => s.name),
-    unstamped: plan.previous === null,
+    // Nothing there yet is a first install: it is behind nothing.
+    missing: present ? plan.slots.filter((s) => s.cls === "missing").map((s) => s.name) : [],
+    unstamped: present && plan.previous === null,
   };
 }
 

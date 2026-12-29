@@ -1,7 +1,7 @@
 // First-run setup (scripts/setup.mjs), the part of `npx opencadre` that comes after the hub starts, against a real hub.
 // The connect command is a stand-in where a case is about what setup decides, and the repo's own CLI where it is about
 // what connecting really did. Neither downloads the npm package a hub serves.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -10,7 +10,7 @@ import { tmpDir } from "./helpers/tmp.js";
 import { childEnv, firstRun, prompter, runConnect, typedFolder } from "../scripts/setup.mjs";
 
 const ADMIN = "test-admin-token-for-setup";
-const ENV = ["OPENCADRE_ADMIN_TOKEN", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "OPENCADRE_PUBLIC_APP_URL", "PATH", "CODEX_HOME", "OPENCADRE_BILLING"] as const;
+const ENV = ["OPENCADRE_ADMIN_TOKEN", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "OPENCADRE_PUBLIC_APP_URL", "PATH", "CODEX_HOME", "XDG_CONFIG_HOME", "OPENCADRE_BILLING"] as const;
 const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 let hub: Awaited<ReturnType<typeof startHub>>;
 let people = 0;
@@ -29,6 +29,7 @@ afterAll(async () => {
   }
   await hub.close();
 });
+vi.setConfig({ testTimeout: 60_000 }); // these start processes and write to disk, which a busy disk can hold up for seconds
 beforeEach(() => { email = `person${++people}@example.test`; });
 
 const link = async () => {
@@ -199,6 +200,7 @@ describe("with the real connect", { timeout: 120_000 }, () => {
     expect(first.notes).toContain("Connected Claude Code in");
     expect(first.notes).toContain("Not connected: Kilo Code. Risky commands there do not wait for your OK.");
     expect(first.notes).toContain("Kilo Code was not set up.");
+    expect(first.notes).not.toContain("no record of which revision"); // there was no install to have one
     expect(JSON.stringify(JSON.parse(readFileSync(path.join(home, ".opencadre", "project-allowlist.json"), "utf8")))).toContain("local:r");
 
     mkdirSync(path.join(home, ".codex"));

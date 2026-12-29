@@ -232,6 +232,14 @@ describe("installed-copy drift", () => {
     expect(driftLine(drift)).toContain("no record of which revision");
   });
 
+  it("says nothing on a first install, and still reports an install whose helpers were all deleted", () => {
+    const bin = tempBin();
+    const first = installHelpers(bin) as string[] & { drift: ReturnType<typeof driftReport>; plan: { slots: { name: string }[] } };
+    expect(driftLine(first.drift)).toBeNull();
+    for (const { name } of first.plan.slots) rmSync(path.join(bin, name), { force: true });
+    expect(driftLine(driftReport(bin))).toContain("were missing");
+  });
+
   it("installHelpers returns the drift it found, before repairing it", () => {
     const bin = tempBin();
     olderInstall(bin, "opencadre-wake.mjs", "// stale\n");
