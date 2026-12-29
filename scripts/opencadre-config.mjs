@@ -784,15 +784,71 @@ export function readProjectAllowlist({ hub, credential, home, env = process.env 
   return { projects: new Set(slot.projects), fetchedAt: typeof slot.fetchedAt === "string" ? slot.fetchedAt : null };
 }
 
+/** Runs `step` again while Windows says the file is in use: it refuses to replace a file another process is reading or
+ * replacing, which is routine when two chats start together. The caller is blocked meanwhile, so no try starts later than
+ * 1.5 s after the first, except the second: on a busy disk the first alone can take longer than that. */
+function retryWhileInUse(step) {
+  const started = performance.now();
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return step();
+    } catch (err) {
+      const giveUp = attempt >= 25 || (attempt > 1 && performance.now() - started > 1500);
+      if (giveUp || !["EPERM", "EACCES", "EBUSY"].includes(err.code)) throw err;
+      // Uneven waits, so two processes do not keep meeting.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(5 * attempt, 40) + Math.random() * 10);
+    }
+  }
+}
+
+/** Renames `tmp` over `file`, once `check` lets it. A refusal by either takes the temp file with it. */
+function renameOver(tmp, file, check = () => {}) {
+  try {
+    check();
+    renameSync(tmp, file);
+  } catch (err) {
+    try { rmSync(tmp, { force: true }); } catch { /* the first error is the one to report */ }
+    throw err;
+  }
+}
+
+/** The list file's text, "" when there is none. Throws when it cannot be read now, so that a busy moment is never taken for
+ * an empty list, which would drop the other workspaces' slots. */
+function allowlistText(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return "";
+    throw err;
+  }
+}
+
 function writeAllowlistSlot({ hub, credential, home, env = process.env }, value) {
   const file = allowlistFile(homeDir(home, env));
-  const current = readJson(file);
-  const next = { ...(current && typeof current === "object" && !Array.isArray(current) ? current : {}), [allowlistSlot(hub, credential)]: value };
+  const slot = allowlistSlot(hub, credential);
   mkdirSync(dirname(file), { recursive: true });
-  // Atomic: a reader sees the old list or the new one, never a half-written file that parses as "no snapshot".
-  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(next, null, 2));
-  renameSync(tmp, file);
+  let before; // our slot as the first try found it
+  // Every try starts from the file as it is then: another process may have written since the last one.
+  retryWhileInUse(() => {
+    const text = allowlistText(file);
+    let slots = null;
+    try { slots = JSON.parse(text); } catch { /* missing or not JSON: start a new one */ }
+    if (!slots || typeof slots !== "object" || Array.isArray(slots)) slots = {};
+    const theirs = slots[slot];
+    if (value.cannotList && Array.isArray(theirs?.projects)) return; // a real list is never replaced by "cannot list"
+    // A newer list that arrived while we waited stays. One that was there before does not, whatever its date: the
+    // computer's clock may have been set back since.
+    const found = JSON.stringify(theirs ?? null);
+    before ??= found;
+    if (found !== before && theirs?.fetchedAt > value.fetchedAt) return;
+    // Atomic: a reader sees the old list or the new one, never a half-written file that parses as "no snapshot".
+    const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ ...slots, [slot]: value }, null, 2));
+    renameOver(tmp, file, () => {
+      // On a busy disk the temp file alone can take a second or more. Written to meanwhile: start again from the new text.
+      if (allowlistText(file) !== text) throw Object.assign(new Error("the list changed while it was being saved"), { code: "EBUSY" });
+    });
+  });
 }
 
 /** Refreshes the snapshot from GET /v1/devices/projects (credential only, no folder headers). Replaces it only on a
@@ -809,10 +865,8 @@ export async function syncProjectAllowlist({ hub, credential, home, env = proces
     return { ok: false, reason: "unreachable" };
   }
   if (res.status === 404) {
-    // A hub from before the route. Only a snapshot-less computer records that: a real list is never replaced by it.
-    if (!readProjectAllowlist({ hub, credential, home, env })?.projects) {
-      try { writeAllowlistSlot({ hub, credential, home, env }, { cannotList: true, checkedAt: new Date().toISOString() }); } catch { /* best effort */ }
-    }
+    // A hub from before the route. Only a snapshot-less computer records that (see writeAllowlistSlot).
+    try { writeAllowlistSlot({ hub, credential, home, env }, { cannotList: true, checkedAt: new Date().toISOString() }); } catch { /* best effort */ }
     return { ok: false, reason: "hub_cannot_list" };
   }
   if (res.status !== 200) return { ok: false, reason: `http_${res.status}` };
@@ -1259,8 +1313,10 @@ export function writeHostHandoff({ client, hostPid, seat, mode = "process", home
     } catch { /* not ours to change */ }
     const file = handoffFile(client, hostPid, home, env);
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ client, hostPid, proxyPid: process.pid, seat, mode, at: new Date().toISOString() }), { mode: 0o600 });
-    renameSync(tmp, file);
+    retryWhileInUse(() => {
+      writeFileSync(tmp, JSON.stringify({ client, hostPid, proxyPid: process.pid, seat, mode, at: new Date().toISOString() }), { mode: 0o600 });
+      renameOver(tmp, file);
+    });
   } catch { /* hooks fall back to their own id */ }
 }
 

@@ -5,8 +5,9 @@
 // evidence because the same recorder is shown SEEING folder-bearing requests when the folder is listed (the known
 // positive), and when the hub is too old to list (the fallback that keeps the gate asking).
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   allowlistFile, folderAccess, projectIdentity, readProjectAllowlist, resolveHub, syncProjectAllowlist,
@@ -67,6 +68,72 @@ describe("the snapshot", () => {
     // Only a successful sync replaces it, and an empty list is a real answer then (every project switched off).
     await syncProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home, fetchImpl: stubFetch(() => json(200, { projects: [] })) });
     expect([...readProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home })!.projects!]).toEqual([]);
+  });
+
+  // Two chats opened together both refresh the list. On Windows a file another process has open cannot be replaced, so one
+  // refresh was lost, and that chat went by the old list: in a project just enabled, it had no tools.
+  it("a list another process has open for a moment is still replaced", async () => {
+    const home = homeWith(HUB);
+    const sync = (projects: string[]) => syncProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home, fetchImpl: stubFetch(() => json(200, { projects })) });
+    await sync(["github.com/acme/old"]);
+    // Another thread, because the retry waits without yielding.
+    const reader = new Worker(
+      `const fs = require("node:fs"); const { workerData, parentPort } = require("node:worker_threads");
+       const fd = fs.openSync(workerData, "r"); parentPort.postMessage("open"); setTimeout(() => fs.closeSync(fd), 200);`,
+      { eval: true, workerData: allowlistFile(home) },
+    );
+    const closed = new Promise((done) => reader.once("exit", done));
+    await new Promise((done, fail) => { reader.once("message", done); reader.once("error", fail); });
+    expect(await sync(["github.com/acme/new"])).toEqual({ ok: true, projects: ["github.com/acme/new"] });
+    await closed;
+    expect([...readProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home })!.projects!]).toEqual(["github.com/acme/new"]);
+  });
+
+  // Only Windows makes the refresh wait, so only there can another process write in the meantime.
+  it.runIf(process.platform === "win32")("what another process wrote during the wait is kept", async () => {
+    const home = homeWith(HUB);
+    const sync = (credential: string, projects: string[]) => syncProjectAllowlist({ hub: HUB, credential, home, fetchImpl: stubFetch(() => json(200, { projects })) });
+    const saved = (credential: string) => [...readProjectAllowlist({ hub: HUB, credential, home })!.projects!];
+    const file = allowlistFile(home);
+    await sync(CREDENTIAL, ["github.com/acme/old"]);
+    await sync(OTHER_CREDENTIAL, ["github.com/acme/other-old"]);
+    /** Refreshes while the file is held open, and has the holder write `during` before it lets go. The hold is counted from
+     * the hub's answer, just before the first try, so a slow machine cannot turn the wait into nothing. */
+    const refreshDuring = async (during: string) => {
+      const holder = new Worker(
+        `const fs = require("node:fs"); const { workerData, parentPort } = require("node:worker_threads");
+         const fd = fs.openSync(workerData.file, "r"); parentPort.postMessage("open");
+         parentPort.once("message", () => setTimeout(() => { fs.writeFileSync(workerData.file, workerData.during); fs.closeSync(fd); }, 300));`,
+        { eval: true, workerData: { file, during } },
+      );
+      const closed = new Promise((done) => holder.once("exit", done));
+      await new Promise((done, fail) => { holder.once("message", done); holder.once("error", fail); });
+      const answer = () => { holder.postMessage("answered"); return json(200, { projects: ["github.com/acme/ours"] }); };
+      expect((await syncProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home, fetchImpl: stubFetch(answer) })).ok).toBe(true);
+      await closed;
+    };
+    const slots = () => JSON.parse(readFileSync(file, "utf8")) as Record<string, { fetchedAt: string; projects: string[] }>;
+    const [ours, other] = Object.keys(slots());
+
+    await refreshDuring(JSON.stringify({ ...slots(), [other]: { fetchedAt: new Date().toISOString(), projects: ["github.com/acme/other-new"] } }));
+    expect(saved(OTHER_CREDENTIAL), "another workspace's update was undone").toEqual(["github.com/acme/other-new"]);
+    expect(saved(CREDENTIAL)).toEqual(["github.com/acme/ours"]);
+
+    const later = new Date(Date.now() + 60_000).toISOString();
+    await refreshDuring(JSON.stringify({ ...slots(), [ours]: { fetchedAt: later, projects: ["github.com/acme/newest"] } }));
+    expect(saved(CREDENTIAL), "an older list replaced a newer one").toEqual(["github.com/acme/newest"]);
+
+    // That list is dated a minute ahead, as if the clock had been set back since. It was there before this refresh.
+    await refreshDuring(readFileSync(file, "utf8"));
+    expect(saved(CREDENTIAL), "a list from before the refresh was kept for its date").toEqual(["github.com/acme/ours"]);
+  });
+
+  it("a list that cannot be replaced is reported, and leaves no temp file", async () => {
+    const home = homeWith(HUB);
+    mkdirSync(path.join(allowlistFile(home), "in-the-way"), { recursive: true });
+    const synced = await syncProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home, fetchImpl: stubFetch(() => json(200, { projects: ["github.com/acme/new"] })) });
+    expect(synced).toEqual({ ok: false, reason: "unwritable" });
+    expect(readdirSync(path.join(home, ".opencadre")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
 
   it("a hub too old to list (404) is recorded only when there is no snapshot, and then asked per request", async () => {
