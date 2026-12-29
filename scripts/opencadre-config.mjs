@@ -784,6 +784,23 @@ export function readProjectAllowlist({ hub, credential, home, env = process.env 
   return { projects: new Set(slot.projects), fetchedAt: typeof slot.fetchedAt === "string" ? slot.fetchedAt : null };
 }
 
+/** Puts `tmp` in place of `file`. Windows refuses while another process reads or replaces that file, which is routine when
+ * two chats start together, so this tries again for up to about a second. On failure the temp file goes too. */
+function replaceFile(tmp, file) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return renameSync(tmp, file);
+    } catch (err) {
+      if (attempt >= 25 || !["EPERM", "EACCES", "EBUSY"].includes(err.code)) {
+        try { rmSync(tmp, { force: true }); } catch { /* the first error is the one to report */ }
+        throw err;
+      }
+      // Uneven waits, so two processes do not keep meeting.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(5 * attempt, 40) + Math.random() * 10);
+    }
+  }
+}
+
 function writeAllowlistSlot({ hub, credential, home, env = process.env }, value) {
   const file = allowlistFile(homeDir(home, env));
   const current = readJson(file);
@@ -792,7 +809,7 @@ function writeAllowlistSlot({ hub, credential, home, env = process.env }, value)
   // Atomic: a reader sees the old list or the new one, never a half-written file that parses as "no snapshot".
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(next, null, 2));
-  renameSync(tmp, file);
+  replaceFile(tmp, file);
 }
 
 /** Refreshes the snapshot from GET /v1/devices/projects (credential only, no folder headers). Replaces it only on a
@@ -1260,7 +1277,7 @@ export function writeHostHandoff({ client, hostPid, seat, mode = "process", home
     const file = handoffFile(client, hostPid, home, env);
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify({ client, hostPid, proxyPid: process.pid, seat, mode, at: new Date().toISOString() }), { mode: 0o600 });
-    renameSync(tmp, file);
+    replaceFile(tmp, file);
   } catch { /* hooks fall back to their own id */ }
 }
 

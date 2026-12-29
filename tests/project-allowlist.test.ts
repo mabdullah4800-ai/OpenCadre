@@ -5,8 +5,9 @@
 // evidence because the same recorder is shown SEEING folder-bearing requests when the folder is listed (the known
 // positive), and when the hub is too old to list (the fallback that keeps the gate asking).
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   allowlistFile, folderAccess, projectIdentity, readProjectAllowlist, resolveHub, syncProjectAllowlist,
@@ -67,6 +68,33 @@ describe("the snapshot", () => {
     // Only a successful sync replaces it, and an empty list is a real answer then (every project switched off).
     await syncProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home, fetchImpl: stubFetch(() => json(200, { projects: [] })) });
     expect([...readProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home })!.projects!]).toEqual([]);
+  });
+
+  // Two chats opened together both refresh the list. On Windows a file another process has open cannot be replaced, so one
+  // refresh was lost, and that chat went by the old list: in a project just enabled, it had no tools.
+  it("a list another process has open for a moment is still replaced", async () => {
+    const home = homeWith(HUB);
+    const sync = (projects: string[]) => syncProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home, fetchImpl: stubFetch(() => json(200, { projects })) });
+    await sync(["github.com/acme/old"]);
+    // Another thread, because the retry waits without yielding.
+    const reader = new Worker(
+      `const fs = require("node:fs"); const { workerData, parentPort } = require("node:worker_threads");
+       const fd = fs.openSync(workerData, "r"); parentPort.postMessage("open"); setTimeout(() => fs.closeSync(fd), 200);`,
+      { eval: true, workerData: allowlistFile(home) },
+    );
+    const closed = new Promise((done) => reader.once("exit", done));
+    await new Promise((done, fail) => { reader.once("message", done); reader.once("error", fail); });
+    expect(await sync(["github.com/acme/new"])).toEqual({ ok: true, projects: ["github.com/acme/new"] });
+    await closed;
+    expect([...readProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home })!.projects!]).toEqual(["github.com/acme/new"]);
+  });
+
+  it("a list that cannot be replaced is reported, and leaves no temp file", async () => {
+    const home = homeWith(HUB);
+    mkdirSync(path.join(allowlistFile(home), "in-the-way"), { recursive: true });
+    const synced = await syncProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home, fetchImpl: stubFetch(() => json(200, { projects: ["github.com/acme/new"] })) });
+    expect(synced).toEqual({ ok: false, reason: "unwritable" });
+    expect(readdirSync(path.join(home, ".opencadre")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
 
   it("a hub too old to list (404) is recorded only when there is no snapshot, and then asked per request", async () => {
