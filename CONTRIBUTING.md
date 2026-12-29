@@ -57,7 +57,7 @@ You will also see comments in the code that point at files that are not here: do
 
 ## Good places to start
 
-- **Slow machines.** A few console tests have timed out on the Intel Mac runner, such as `tests/console-task-paging.test.ts`. Making them depend less on the machine's speed is useful.
+- **Slow tests.** A few console tests take 5 to 23 seconds on the Intel Mac runner, such as `tests/console-task-paging.test.ts`, so CI allows more time per test. Making them do less work is useful.
 - The two largest files, `public/app/app.js` and `src/rest.ts`, would benefit from being split into modules.
 - `src/db-postgres.ts` mirrors the schema, but the hub runs on SQLite only. Wiring Postgres in is open work.
 - Architecture documentation written for outside readers.

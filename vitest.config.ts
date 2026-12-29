@@ -8,6 +8,9 @@ export default defineConfig({
     // this repository does not carry. See CONTRIBUTING.md, "Skipped tests".
     exclude: ["tests/approval-withdraw-legacy.test.ts", "tests/cli-unstamped-guard.test.ts", "tests/connector-previous-bundle.test.ts", "tests/update-notice-lazy-import.test.ts"],
     environment: "node",
+    // GitHub's Intel Mac runner is several times slower than a developer's computer: tests that only compute took just over
+    // the default 5 s there. The limit is for a test that hangs, so CI gives more room. A local run keeps 5 s.
+    testTimeout: process.env.CI ? 30_000 : 5_000,
     // OPENCADRE_BILLING=on: the suite exercises the plan, trial and limit engine (src/billing.ts). A hub started without it
     // puts every workspace on the non-expiring plan; tests/billing-off.test.ts covers that default.
     env: { OPENCADRE_DB_PATH: ":memory:", OPENCADRE_BILLING: "on" },
