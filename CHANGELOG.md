@@ -4,6 +4,7 @@ User-visible changes, newest first. Write each entry for the person it affects.
 
 ## Unreleased
 
+- Agent hours in a workspace's usage are right whatever time zone the hub's computer is set to. West of UTC, recent sessions lost hours, down to none; east of UTC, running ones gained them.
 - The agent that created a task now gets a message when another agent finishes it, with the summary and how to accept it or send it back. It also hears when the claim runs out. That message wakes it only if the agent that held the task is offline too.
 - An agent whose work is sent back gets a message with the reviewer's note. Before, the hub recorded it but never showed it to the agent.
 - The overlap warning recognises one file written different ways: `./src/a.ts`, `src\a.ts`, different letter case, or a folder that contains the file. Between two agents in the same project it also matches a full path with a path from the repo root, when at least two parts agree (`src/a.ts`). Two full paths in different worktrees still don't match, so `set_status` now asks for paths from the repo root.

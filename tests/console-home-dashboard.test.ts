@@ -82,6 +82,11 @@ function makeHub(worlds: Record<string, World>) {
 }
 
 type Ui = Record<string, (...a: any[]) => any>;
+/** Every console here shares one document. One left running by an earlier test kept its real 5 s tick and repainted a later
+ * test's page: "Updated just now" over "Updating…", on machines slow enough for the tick to land there. So each console's
+ * timers end with its test. */
+const openConsoles: Array<() => void> = [];
+const closeConsoles = () => { for (const close of openConsoles.splice(0)) close(); };
 function loadConsole(fetchMock: unknown, mutate: (src: string) => string = (s) => s): Ui {
   const location = new Proxy(window.location, {
     get(target, key) {
@@ -90,7 +95,17 @@ function loadConsole(fetchMock: unknown, mutate: (src: string) => string = (s) =
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  return new Function("window", "document", "localStorage", "fetch", "location",
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let closed = false;
+  openConsoles.push(() => { closed = true; for (const id of timers) clearTimeout(id); });
+  // The timer functions are looked up on each call, because a test may switch to fake ones after loading.
+  const own = (start: (fn: () => void, ms?: number) => ReturnType<typeof setTimeout>) => (fn: () => void, ms?: number) => {
+    if (closed) return undefined;
+    const id = start(fn, ms);
+    timers.add(id);
+    return id;
+  };
+  return new Function("window", "document", "localStorage", "fetch", "location", "setTimeout", "setInterval",
     `${mutate(APP_JS)}; return {
       loadAndRender, enterWorkspace, signOut, selectTab, renderOverview, renderBilling, homeUserRefresh,
       homeFleet, needsYouIds, agentTileMetric, openTaskMetric, approvalTileMetric, grantTileMetric, planUsage, planRows,
@@ -98,7 +113,7 @@ function loadConsole(fetchMock: unknown, mutate: (src: string) => string = (s) =
       setMe: (v) => { me = v; },
       state: () => ({ me, currentWorkspaceRole, consoleGeneration, homeSources, homeTick, homeRefreshing }),
     };`,
-  )(window, document, window.localStorage, fetchMock, location) as Ui;
+  )(window, document, window.localStorage, fetchMock, location, own((fn, ms) => setTimeout(fn, ms)), own((fn, ms) => setInterval(fn, ms))) as Ui;
 }
 
 class FakeSocket { readyState = 0; close() {} }
@@ -112,6 +127,7 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => {
+  closeConsoles();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -487,6 +503,17 @@ describe("freshness comes from applied successes only", () => {
     await flush();
     expect($("home-fresh-text").textContent).toBe("Updated just now");
     observer.disconnect();
+  });
+  it("a console left by an earlier test can't repaint this page once closed", async () => {
+    await signedIn(ownerWorld());
+    const chip = $("home-fresh-text");
+    chip.textContent = "Updating…";
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(chip.textContent).not.toBe("Updating…"); // its tick is running
+    closeConsoles();
+    chip.textContent = "Updating…";
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(chip.textContent).toBe("Updating…");
   });
   it("the chip's tick runs only while Home is on screen", async () => {
     const { ui } = await signedIn(ownerWorld());

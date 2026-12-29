@@ -1,5 +1,5 @@
 import { db } from "./db.js";
-import { toSqliteTime } from "./timestamps.js";
+import { parseStamp, parseStampOrNull, toSqliteTime } from "./timestamps.js";
 
 /** Real, countable per-org usage (Stage 3 retro finding: "usage metering (tokens, agent-hours,
  * approvals) as the billing substrate from day one"). src/usage.ts already exists but only stores
@@ -81,10 +81,11 @@ export function getOrgUsageSummary(orgId: string, opts: { sinceDays?: number } =
       WHERE org_id = ? AND kind = 'session' AND created_at <= ? AND (ended_at IS NULL OR ended_at >= ?)`,
   ).all(orgId, untilSql, sinceSql) as Array<{ created_at: string; ended_at: string | null }>;
 
+  // parseStamp, not new Date(): these columns are UTC without saying so, and Date reads them as local time.
   let totalMs = 0;
   for (const row of sessionRows) {
-    const startMs = Math.max(new Date(row.created_at).getTime(), sinceMs);
-    const endMs = Math.min(row.ended_at ? new Date(row.ended_at).getTime() : untilMs, untilMs);
+    const startMs = Math.max(parseStamp(row.created_at), sinceMs);
+    const endMs = Math.min(parseStampOrNull(row.ended_at) ?? untilMs, untilMs);
     totalMs += Math.max(0, endMs - startMs);
   }
 

@@ -1,5 +1,5 @@
 import { toSqliteTime } from "../src/timestamps.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOrganization, heartbeat, registerAgent, sendMessage } from "../src/service.js";
 import { emitEvent } from "../src/events.js";
 import { acceptTask, claimTask, completeTask, createTask } from "../src/tasks.js";
@@ -134,5 +134,28 @@ describe("getOrgUsageSummary", () => {
     const { orgId: orgId2 } = createOrganization("Usage Org Named");
     registerAgent(orgId2, "Always-On Bot", { role: "operator" });
     expect(getOrgUsageSummary(orgId2).sessionAgentHours).toBe(0);
+  });
+
+  // The hub's columns hold UTC. Read as local time, a finished session counted as 0 hours west of UTC, and a running one
+  // gained the offset east of it. A machine set to UTC can't see either, so the zone is set here.
+  describe("the hub computer's time zone does not change the hours", () => {
+    const zone = process.env.TZ;
+    afterEach(() => {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    });
+    it.each([["America/Los_Angeles", 1], ["Asia/Tokyo", -1], ["UTC", 0]])("%s", (tz, sign) => {
+      process.env.TZ = tz;
+      expect(Math.sign(new Date().getTimezoneOffset())).toBe(sign); // the zone took effect
+      const { orgId } = setupOrg();
+      const hoursAgo = (h: number) => toSqliteTime(Date.now() - h * 60 * 60 * 1000);
+      const add = db.prepare(
+        `INSERT INTO agents (id, org_id, name, url_key, api_key_hash, kind, created_at, ended_at) VALUES (?, ?, ?, ?, ?, 'session', ?, ?)`,
+      );
+      add.run(`done-${tz}`, orgId, "Done", `done-${tz}`, `hash-done-${tz}`, hoursAgo(2), hoursAgo(1));
+      expect(getOrgUsageSummary(orgId).sessionAgentHours).toBeCloseTo(1, 1);
+      add.run(`live-${tz}`, orgId, "Live", `live-${tz}`, `hash-live-${tz}`, hoursAgo(3), null);
+      expect(getOrgUsageSummary(orgId).sessionAgentHours).toBeCloseTo(4, 1);
+    });
   });
 });
