@@ -97,17 +97,19 @@ describe("the snapshot", () => {
     const file = allowlistFile(home);
     await sync(CREDENTIAL, ["github.com/acme/old"]);
     await sync(OTHER_CREDENTIAL, ["github.com/acme/other-old"]);
-    /** Starts a refresh while the file is held open, and has the holder write `during` before it lets go. */
+    /** Refreshes while the file is held open, and has the holder write `during` before it lets go. The hold is counted from
+     * the hub's answer, just before the first try, so a slow machine cannot turn the wait into nothing. */
     const refreshDuring = async (during: string) => {
       const holder = new Worker(
         `const fs = require("node:fs"); const { workerData, parentPort } = require("node:worker_threads");
          const fd = fs.openSync(workerData.file, "r"); parentPort.postMessage("open");
-         setTimeout(() => { fs.writeFileSync(workerData.file, workerData.during); fs.closeSync(fd); }, 150);`,
+         parentPort.once("message", () => setTimeout(() => { fs.writeFileSync(workerData.file, workerData.during); fs.closeSync(fd); }, 300));`,
         { eval: true, workerData: { file, during } },
       );
       const closed = new Promise((done) => holder.once("exit", done));
       await new Promise((done, fail) => { holder.once("message", done); holder.once("error", fail); });
-      expect((await sync(CREDENTIAL, ["github.com/acme/ours"])).ok).toBe(true);
+      const answer = () => { holder.postMessage("answered"); return json(200, { projects: ["github.com/acme/ours"] }); };
+      expect((await syncProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home, fetchImpl: stubFetch(answer) })).ok).toBe(true);
       await closed;
     };
     const slots = () => JSON.parse(readFileSync(file, "utf8")) as Record<string, { fetchedAt: string; projects: string[] }>;
@@ -120,6 +122,10 @@ describe("the snapshot", () => {
     const later = new Date(Date.now() + 60_000).toISOString();
     await refreshDuring(JSON.stringify({ ...slots(), [ours]: { fetchedAt: later, projects: ["github.com/acme/newest"] } }));
     expect(saved(CREDENTIAL), "an older list replaced a newer one").toEqual(["github.com/acme/newest"]);
+
+    // That list is dated a minute ahead, as if the clock had been set back since. It was there before this refresh.
+    await refreshDuring(readFileSync(file, "utf8"));
+    expect(saved(CREDENTIAL), "a list from before the refresh was kept for its date").toEqual(["github.com/acme/ours"]);
   });
 
   it("a list that cannot be replaced is reported, and leaves no temp file", async () => {

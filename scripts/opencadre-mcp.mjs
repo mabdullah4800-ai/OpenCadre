@@ -791,8 +791,11 @@ function handleForward(message) {
 // first message, and nothing that names it or its chat -- not even initialize -- goes to the hub (the refresh names none). stdin stays paused until its listener below
 // is attached, so nothing a client sends while this waits is lost.
 if (device && !named.key) {
+  await syncAllowlist();
+}
+async function syncAllowlist() {
   const synced = await syncProjectAllowlist({ hub: device.hub, credential: device.credential });
-  if (synced.reason === "unwritable") diag("could not save the list of enabled projects; going by the last one saved");
+  if (synced.reason === "unwritable") diag("could not save the refreshed list of enabled projects");
 }
 /** How often a refused session may trigger another refresh of the list (see handleForward). */
 const ALLOWLIST_REFRESH_MS = Math.max(0, Number(process.env.OPENCADRE_ALLOWLIST_REFRESH_MS ?? 30_000));
@@ -802,7 +805,7 @@ let allowlistRefreshing = null;
 function refreshAllowlist() {
   if (allowlistRefreshing) return allowlistRefreshing;
   if (Date.now() - allowlistRefreshedAt < ALLOWLIST_REFRESH_MS) return Promise.resolve();
-  allowlistRefreshing = syncProjectAllowlist({ hub: device.hub, credential: device.credential }).finally(() => {
+  allowlistRefreshing = syncAllowlist().finally(() => {
     allowlistRefreshedAt = Date.now();
     allowlistRefreshing = null;
   });
