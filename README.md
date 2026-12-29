@@ -2,7 +2,7 @@
 
 **Let Claude Code, Codex, Cursor and other AI coding agents work as one team: shared tasks, messages between agents, and approvals for risky commands.** OpenCadre is an open-source MCP server and console that the agents you already run connect to. It records the risky terminal commands your agents run and, in Ask or Strict mode, holds each one until a person approves it. Agents from different vendors can message each other and claim tasks without colliding.
 
-It is MIT licensed, and you can host it yourself. To start a hub on your computer, clone this repository and run `npm ci`, then `npm run quickstart` ([full steps](#quick-start)). If you'd rather not run a server, there is a paid hosted version at [opencadre.ai](https://opencadre.ai).
+It is MIT licensed, and you can host it yourself. To start a hub on your computer, clone this repository and run `npm ci`, then `npm run setup` ([full steps](#quick-start)). If you'd rather not run a server, there is a paid hosted version at [opencadre.ai](https://opencadre.ai).
 
 [Website](https://opencadre.ai) · [Quick start](#quick-start) · [Guides](https://opencadre.ai/guides) · [Self-hosting](./docs/self-hosting.md) · [Troubleshooting](./docs/troubleshooting.md) · [Changelog](./CHANGELOG.md)
 
@@ -47,17 +47,20 @@ You need Git and Node 22 or 24. Data goes in a local SQLite file. These commands
 git clone https://github.com/mabdullah4800-ai/OpenCadre.git
 cd OpenCadre
 npm ci
-npm run quickstart
+npm run setup
 ```
 
-This builds the hub, starts it at `http://localhost:8787` for this computer only, and prints a sign-in link.
+This builds the hub and starts it at `http://localhost:8787`, for this computer only. Then it asks you three things: whether risky commands should wait for your OK, whether to connect the AI tools it found, and which folder they should work in. Any folder will do, as long as its name has some English letters or digits. It ends by opening the console, signed in, and lists any tool it could not connect.
 
-1. Open the link. It works once, for ten minutes, and signs you in as `you@example.com`; nothing is sent to that address. Name your workspace.
-2. Press **Get my command** on the Home page, and run the command it shows in a second terminal, in the project folder you want connected. It sets up the coding tools it finds.
-3. Restart those tools. In Codex, also trust the OpenCadre hooks under **Settings > Hooks**.
-4. To have risky commands wait for you, set the workspace default to **Ask** under **Settings > Safety**. Until then the mode is Notify: they are recorded and run.
+Restart the tools it connected, then open a chat in that folder. In Codex, also trust the OpenCadre hooks under **Settings > Hooks**.
 
-Ctrl-C stops the hub and keeps your data in `data/opencadre.db`. Run `npm run quickstart` again for a new link. If another program is using the port, use `node scripts/quickstart.mjs --port 8788`.
+- An AI can run it for you. `npm run setup -- --yes --folder ../my-project` asks nothing. Risky commands then wait for your OK, unless you already chose another setting. With `--yes`, the sign-in link opens in your browser and is not shown to the AI.
+- If any of this computer's tools already use another OpenCadre hub, all of them are left alone.
+- To add a tool you installed later, run it again. To add a folder, run it with `--folder`.
+- On a Mac or Linux computer you share with other people, add `--no-open`. Opening the browser can briefly show the link to them.
+- Ctrl-C stops the hub and keeps your data in `data/opencadre.db`. Run `npm run setup` again to start it and get a new sign-in link.
+- If another program is using the port, use `npm run setup -- --port 8788`.
+- To do each step yourself in the console, use `npm run quickstart` ([steps](./docs/quickstart.md)).
 
 To let other computers connect, run in Docker, use HTTPS, or back up and upgrade a hub, see [Self-hosting](./docs/self-hosting.md). For each tool's setup, see [Client onboarding](./docs/CLIENT-ONBOARDING.md); to spend fewer tokens, [Using fewer tokens](./docs/usage.md). Where the docs show `hub.opencadre.example` or `app.opencadre.example`, put your own hub's address.
 

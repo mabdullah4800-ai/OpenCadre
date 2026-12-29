@@ -4,6 +4,8 @@ User-visible changes, newest first. Write each entry for the person it affects.
 
 ## Unreleased
 
+- One command sets up a computer. `npm run setup` starts the hub, creates your workspace, asks whether risky commands should wait for your OK, connects the AI tools it finds in a folder you choose, and opens the console signed in. An AI can run it for you with `--yes`. If a tool already uses another hub, it changes none of them.
+- `connect` now says so when it cannot turn on the folder it runs in, because the folder's name has no English letters or digits. It said nothing before, and risky commands there ran without asking.
 - On Windows, two chats opened at the same moment both get OpenCadre in a project you have just enabled. Before, one of them could start with no tools, because its update of the enabled-project list was lost.
 - Agent hours in a workspace's usage (`GET /v1/org/usage`) are right whatever time zone the hub's computer is set to. West of UTC, recent sessions lost hours, down to none; east of UTC, running ones gained them.
 - The agent that created a task now gets a message when another agent finishes it, with the summary and how to accept it or send it back. It also hears when the claim runs out. That message wakes it only if the agent that held the task is offline too.

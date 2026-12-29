@@ -229,7 +229,8 @@ describe("GET /v1/devices/me", () => {
     const me = await call("GET", "/v1/devices/me", { key: laptop.credential });
     expect(me).toMatchObject({ status: 200, body: { deviceId: laptop.deviceId, name: "Laptop", client: "claude-code", tools: ["claude-code"] } });
     // cliUrl (Q1g): a re-run `connect` learns the current CLI stamp from this answer. The URL, never a credential.
-    expect(Object.keys(me.body).sort()).toEqual(["cliUrl", "client", "deviceId", "name", "tools"]);
+    // workspaceId: `npm run setup` reports the approval setting of the workspace this computer is in. An id, not a key.
+    expect(Object.keys(me.body).sort()).toEqual(["cliUrl", "client", "deviceId", "name", "tools", "workspaceId"]);
     expect(me.body.cliUrl).toMatch(/\/cli\/(?:[0-9a-f]{12}\/)?opencadre-cli\.tgz$/);
     expect(me.text).not.toMatch(/dev_|hash/);
     expect((await call("GET", "/v1/devices/me", { key: `dev_${"1".repeat(48)}` })).status).toBe(401);

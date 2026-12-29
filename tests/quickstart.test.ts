@@ -5,7 +5,7 @@
 // (the start, the database, the sign-in link) is the real thing.
 import { afterEach, describe, expect, it } from "vitest";
 import { type ChildProcess, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
@@ -67,9 +67,9 @@ function cleanEnv(extra: Record<string, string>) {
 const running: ChildProcess[] = [];
 afterEach(() => { for (const child of running.splice(0)) child.kill("SIGKILL"); });
 
-function quickstart(root: string, args: string[], env: Record<string, string> = {}) {
+function quickstart(root: string, args: string[], env: Record<string, string> = {}, cwd = REPO) {
   const child = spawn(process.execPath, ["--import", PROBE, path.join(root, "scripts", "quickstart.mjs"), ...args], {
-    env: cleanEnv(env), stdio: ["ignore", "pipe", "pipe", "ipc"],
+    cwd, env: cleanEnv(env), stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   running.push(child);
   const run = { child, out: "", exit: undefined as number | null | undefined };
@@ -233,6 +233,31 @@ describe("quickstart", { timeout: TIMEOUT }, () => {
       expect(run.out).toContain(message);
     }
     expect(existsSync(path.join(root, "data"))).toBe(false);
+  });
+
+  it("--setup with a program reading its output shows no sign-in link, and touches no tool nobody agreed to", async () => {
+    const root = checkout();
+    for (const dir of ["cli", "scripts"]) cpSync(path.join(REPO, dir), path.join(root, dir), { recursive: true });
+    const home = tmpDir("oc-quickstart-home-");
+    writeFileSync(path.join(home, ".claude.json"), "{}");
+    const env = { OPENCADRE_HOOK_HOME: home, HOME: home, USERPROFILE: home, APPDATA: path.join(home, "AppData"), LOCALAPPDATA: path.join(home, "AppData") };
+    for (const [args, says] of [
+      [[], "nobody was there to ask"],
+      [["--yes", "--no-open"], "no folder was given"], // started inside the checkout, which is not the person's project
+    ] as const) {
+      const run = quickstart(root, ["--setup", "--port", String(await freePort()), ...args], env, root);
+      await waitFor(() => run.out.includes("Keep this window open") || run.exit !== undefined, "setup to finish", START_TIMEOUT);
+      expect(run.exit, run.out).toBeUndefined();
+      expect(run.out).toContain(says);
+      expect(run.out).toContain("Once an AI tool is connected, its risky commands will wait for your OK.");
+      expect(run.out).toMatch(/run npm run setup -- --port \d+ in your own terminal, which shows a sign-in link/);
+      expect(run.out).not.toContain("ticket");
+      expect(run.out).not.toContain(await adminToken(run));
+      await ctrlC(run);
+      expect(run.exit).toBe(0);
+    }
+    expect(readFileSync(path.join(home, ".claude.json"), "utf8")).toBe("{}");
+    expect(existsSync(path.join(home, ".opencadre"))).toBe(false);
   });
 
   it("npm run quickstart runs this script", () => {

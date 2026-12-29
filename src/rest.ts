@@ -1423,11 +1423,11 @@ app.get("/v1/devices/me", (req, res) => {
     const refused = deviceRefusalResponse(found);
     return res.status(refused.status).json(refused.body);
   }
-  const { deviceId, name, client, tools } = found;
+  const { deviceId, workspaceId, name, client, tools } = found;
   // cliUrl, as the redeem answers carry it: `connect` re-run with no code has only this answer to learn the current
   // stamp from, and without it printed the bare URL npx had cached (Q1g). The CLI takes only the stamp; the host stays
   // the one it talked to (cli/bin/opencadre.mjs cliUrlFor).
-  res.json({ deviceId, name, client, tools, cliUrl: cliTarballUrl(publicHubUrl()) });
+  res.json({ deviceId, workspaceId, name, client, tools, cliUrl: cliTarballUrl(publicHubUrl()) });
 });
 
 app.get("/v1/devices/projects", (req, res) => {

@@ -95,7 +95,7 @@ class CliError extends Error {
  * Saving is best-effort: a report that cannot be written changes neither the run's outcome nor its exit code, and the
  * output says so and points at --verbose. A --dry-run never gets here: it writes nothing, and prints everything.
  */
-function printReport({ home, name, title, full, short, verbose }) {
+function printReport({ home, name, title, full, short, verbose, json }) {
   const file = join(home, ".opencadre", name);
   let where;
   try {
@@ -116,7 +116,7 @@ function printReport({ home, name, title, full, short, verbose }) {
   } catch (err) {
     where = `The full report could not be saved to ${file} (${err.code ?? err.message})${verbose ? "" : "; run the same command with --verbose to see it"}.`;
   }
-  console.log([...(verbose ? full : short), "", where].join("\n"));
+  console.log(json ? JSON.stringify(json) : [...(verbose ? full : short), "", where].join("\n"));
 }
 
 /** The short form of a "Files written" list: how many, and whether (and how) the changed ones were backed up. The list
@@ -196,6 +196,7 @@ function parseCli() {
         upgrade: { type: "boolean" }, force: { type: "boolean" }, offline: { type: "boolean" },
         peek: { type: "boolean" }, seconds: { type: "string" }, priority: { type: "string" },
         policy: { type: "string" }, status: { type: "boolean" }, check: { type: "boolean" }, verbose: { type: "boolean" },
+        json: { type: "boolean" }, folder: { type: "string" },
       },
     });
   } catch (err) {
@@ -209,6 +210,18 @@ function parseCli() {
   // refused there rather than ignored.
   const verbose = Boolean(values.verbose);
   if (verbose && positionals[0] !== "connect" && !values.upgrade) throw new CliError(`--verbose applies to connect and connect --upgrade only.\n${USAGE}`, 2);
+  // --json and --folder: for a program that connects this computer for someone (scripts/setup.mjs). --json prints what was
+  // set up as one line of JSON instead of the report, which is still saved. --folder works as if started in that folder.
+  if ((values.json || values.folder !== undefined) && (positionals[0] !== "connect" || values.upgrade || values["dry-run"] || /^oc_/i.test(values.code ?? ""))) {
+    throw new CliError(`--json and --folder apply to connecting a computer only.\n${USAGE}`, 2);
+  }
+  if (values.folder !== undefined) {
+    try {
+      process.chdir(values.folder);
+    } catch {
+      throw new CliError(`--folder is not a folder this can open: ${values.folder}`, 2);
+    }
+  }
   // `update`: this computer's update policy and a manual check (PR-E1). Answered before everything else; it needs no
   // client and no code.
   if (positionals[0] === "update") {
@@ -262,7 +275,7 @@ function parseCli() {
     }
     if (values.project || values.replace) throw new CliError(`${values.project ? "--project" : "--replace"} needs a connect code.\n${USAGE}`, 2);
     return {
-      command: "connect-machine", code: undefined, client, homeOverride, home: homeOverride || homedir(), dryRun: Boolean(values["dry-run"]), verbose,
+      command: "connect-machine", code: undefined, client, homeOverride, home: homeOverride || homedir(), dryRun: Boolean(values["dry-run"]), verbose, json: Boolean(values.json),
       hub: values.hub ? values.hub.replace(/\/+$/, "") : undefined,
     };
   }
@@ -283,7 +296,7 @@ function parseCli() {
     if (client !== "auto" && !DEVICE_CLIENTS.includes(client)) throw new CliError(unsupportedMachineClient(client), 2);
     if (values.project) throw new CliError(`--project doesn't apply to a computer code: every chat on this computer gets its own identity, in the projects the workspace enables.\n${USAGE}`, 2);
     return {
-      command: "connect-machine", code: values.code, client, homeOverride, home: homeOverride || homedir(), dryRun: Boolean(values["dry-run"]), verbose,
+      command: "connect-machine", code: values.code, client, homeOverride, home: homeOverride || homedir(), dryRun: Boolean(values["dry-run"]), verbose, json: Boolean(values.json),
       hub: (values.hub || DEFAULT_HUB).replace(/\/+$/, ""),
     };
   }
@@ -856,6 +869,8 @@ async function recordTools(hub, credential, tools) {
   }
 }
 
+const NO_PROJECT_NAME = "This folder isn't turned on, because OpenCadre can't tell it apart: its name has no English letters or digits. Until you run this again in a folder that has some in its name, chats here have no OpenCadre and risky commands here run without asking.";
+
 async function connectMachine(opts) {
   const { home, code } = opts;
   // No code: re-run setup with the credential this computer holds (--hub, if given, picks which one).
@@ -1250,8 +1265,6 @@ async function connectMachine(opts) {
 
   // A re-run already proved its credential before writing anything.
   if (!rerun) await checkDeviceCredential(hub, credential);
-  const toolsNotRecorded = await recordTools(hub, credential, tools);
-  if (toolsNotRecorded) notes.push(`The hub didn't record which tools this computer runs (${toolsNotRecorded}), so the console may not list them yet. Everything else is set up.`);
 
   // The chat running this command (Claude Code sets the session ids in its Bash tool) keeps working as its agent now,
   // resolved exactly as its hooks will resolve it: a named agent for this folder wins, else this session's own identity.
@@ -1284,6 +1297,7 @@ async function connectMachine(opts) {
   // `source` the hub's real error text survives into the note instead, which is the thing a reader
   // can act on. Credit to the reviewer who spotted this; the PR did not claim it.
   const projectHere = projectHeaders(process.cwd());
+  if (Object.keys(projectHere).length === 0) notes.push(NO_PROJECT_NAME);
   // projectHeaders() documents {} as "this folder names no project", so an empty object is the
   // guard: without a project key the hub would refuse with a 400 telling us to send one.
   if (credential && Object.keys(projectHere).length > 0) {
@@ -1300,6 +1314,9 @@ async function connectMachine(opts) {
     const synced = await syncProjectAllowlist({ hub, credential, home });
     if (!synced.ok && synced.reason !== "hub_cannot_list") notes.push(`This computer couldn't fetch its list of enabled projects yet (${synced.reason}); it will try again when a chat starts.`);
   }
+  // Last, after the folder is on: a tool the hub lists is one whose setup got this far (scripts/setup.mjs relies on it).
+  const toolsNotRecorded = await recordTools(hub, credential, tools);
+  if (toolsNotRecorded) notes.push(`The hub didn't record which tools this computer runs (${toolsNotRecorded}), so the console may not list them yet. Everything else is set up.`);
   // The connect-time join creates this chat's session (hooks only ever resolve one that exists), so
   // it stays chat-only: a terminal has no chat to seat.
   if (here.source === "device" && enabled) {
@@ -1415,7 +1432,8 @@ async function connectMachine(opts) {
     ...(tools.includes("claude-code") ? ["  - Claude Code: next-turn mail was measured on a local hub. The Stop hook installs opencadre-wake.mjs with asyncRewake; that wiring does not prove idle wake. Idle wake in an interactive terminal and the current desktop app is not yet verified."] : []),
     ...(setup ? ["", "Codex inbox message:", "", `  ${setup.message}`] : []),
   ];
-  printReport({ home, name: "last-connect.txt", title: "opencadre connect", full: report(["Files written:", ...written.map((f) => `  ${f}`)]), short: report([filesLine(written)]), verbose: opts.verbose });
+  printReport({ home, name: "last-connect.txt", title: "opencadre connect", full: report(["Files written:", ...written.map((f) => `  ${f}`)]), short: report([filesLine(written)]), verbose: opts.verbose,
+    json: opts.json && { tools, folder: enabled?.name ?? null, notes: [...notes, ...(heldWarning ? [heldWarning.join("\n")] : [])] } });
   // Also on stderr, so a wrapper that keeps only stderr (or only shows it in red) still sees that the helpers were held.
   if (heldWarning) console.error(heldWarning.join("\n"));
 }
