@@ -438,7 +438,7 @@ describe("review regressions", () => {
     expect(Math.max(...limits)).toBeLessThanOrEqual(500);
     await ui.loadMoreTasks("open");
     expect(cardIds("Open")).toHaveLength(560);
-  }, 20_000);
+  }, 60_000); // 23 s on GitHub's Intel Mac runner
 
   // Found by console-shots after the review fixes: a poll that began before a Show more landed was sized for the shorter
   // column, and replaced it afterwards, taking the new page away.
