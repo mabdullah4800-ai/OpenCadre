@@ -249,8 +249,8 @@ describe("quickstart", { timeout: TIMEOUT }, () => {
       await waitFor(() => run.out.includes("Keep this window open") || run.exit !== undefined, "setup to finish", START_TIMEOUT);
       expect(run.exit, run.out).toBeUndefined();
       expect(run.out).toContain(says);
-      expect(run.out).toContain("Risky commands wait for your OK.");
-      expect(run.out).toContain("run it in your own terminal, which shows a sign-in link");
+      expect(run.out).toContain("Once an AI tool is connected, its risky commands will wait for your OK.");
+      expect(run.out).toMatch(/run npm run setup -- --port \d+ in your own terminal, which shows a sign-in link/);
       expect(run.out).not.toContain("ticket");
       expect(run.out).not.toContain(await adminToken(run));
       await ctrlC(run);

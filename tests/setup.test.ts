@@ -2,12 +2,12 @@
 // The connect command is a stand-in where a case is about what setup decides, and the repo's own CLI where it is about
 // what connecting really did. Neither downloads the npm package a hub serves.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { childEnv as cliEnv, CLI, runNode, startHub } from "./helpers/device-hub.js";
 import { tmpDir } from "./helpers/tmp.js";
-import { childEnv, firstRun, prompter, runConnect, typedFolder } from "../scripts/setup.mjs";
+import { childEnv, firstRun, npxScript, prompter, runConnect, typedFolder } from "../scripts/setup.mjs";
 
 const ADMIN = "test-admin-token-for-setup";
 const ENV = ["OPENCADRE_ADMIN_TOKEN", "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "OPENCADRE_PUBLIC_APP_URL", "PATH", "CODEX_HOME", "XDG_CONFIG_HOME", "OPENCADRE_BILLING"] as const;
@@ -58,7 +58,7 @@ function homeWith(...tools: ("claude" | "codex")[]) {
   return home;
 }
 
-type Connect = { cliUrl: string; address: string; code?: string; folder: string };
+type Connect = { cliUrl: string; address: string; hub: string; code?: string; folder: string };
 type Answers = { yes?: boolean[]; folders?: string[]; interactive?: boolean };
 async function run({ yes = [], folders = [], interactive = true }: Answers, options: Record<string, unknown> = {}) {
   const asked: string[] = [];
@@ -71,7 +71,7 @@ async function run({ yes = [], folders = [], interactive = true }: Answers, opti
       yes: async (q: string) => { asked.push(q); return yes.shift() ?? true; },
       text: async (q: string, fallback?: string) => { asked.push(q); return folders.shift() ?? fallback; },
     },
-    connect: async (c: Connect) => { connects.push(c); return { ok: true, output: "", tools: ["claude-code", "codex"], notes: [] }; },
+    connect: async (c: Connect) => { connects.push(c); return { ok: true, output: "", tools: ["claude-code", "codex"], project: "p", notes: [] }; },
     ...options,
   });
   return { ...result, notes: result.notes.join("\n"), asked, connects, cwd };
@@ -84,6 +84,7 @@ describe("first-run setup", () => {
     expect(first.connects).toHaveLength(1);
     expect(first.connects[0]).toMatchObject({ address: hub.url, folder: first.cwd, code: expect.stringMatching(/^ocd_[A-Za-z0-9]{10}$/), cliUrl: expect.stringMatching(/\/cli\/\S*opencadre-cli\.tgz$/) });
     expect(first.notes).toContain("Connected Claude Code and Codex");
+    expect(first.notes).toContain("Risky commands there wait for your OK.");
     expect(first.notes).toContain("trust the OpenCadre hooks");
     expect(await state()).toMatchObject({ names: ["My workspace"], mode: "ask", devices: 1 });
 
@@ -143,6 +144,39 @@ describe("first-run setup", () => {
     expect(broken.notes).toContain("Setup stopped early");
   });
 
+  it("never says risky commands wait when no tool was connected", async () => {
+    const other = homeWith("claude");
+    mkdirSync(path.join(other, ".opencadre"));
+    writeFileSync(path.join(other, ".opencadre", "credentials.json"), JSON.stringify({ computer: { hub: "https://other.example.test", credential: `dev_${"0".repeat(48)}`, deviceId: "d" } }));
+    const cases = [
+      { connectTools: false }, { home: homeWith() }, { home: other }, { folder: "no-such-folder" },
+      { connect: async () => ({ ok: false, output: "" }) },
+      { connect: async () => ({ ok: true, output: "", tools: ["claude-code"], project: null, notes: ["why"] }) },
+    ];
+    for (const options of cases) {
+      const { notes, connected } = await run({}, { say: () => {}, ...options });
+      expect(notes, JSON.stringify(options)).not.toContain("Risky commands there wait");
+      expect(connected).toEqual([]);
+    }
+    const off = await run({}, cases.at(-1));
+    expect(off.notes).toContain("risky commands there run without asking you");
+    expect(off.notes).toContain("why");
+  });
+
+  it("does not take a folder OpenCadre could not tell apart", async () => {
+    const given = tmpDir("oc-setup-given-");
+    for (const name of ["我的项目", "проект", "🎬"]) {
+      const folder = path.join(tmpDir("oc-setup-name-"), name);
+      mkdirSync(folder);
+      const refused = await run({}, { folder });
+      expect(refused.connects).toEqual([]);
+      expect(refused.notes).toContain("its name has no English letters or digits");
+      // At the keyboard it is not offered, and typing it asks again.
+      const asked = await run({ folders: ["", folder, given] }, { cwd: folder, fallback: folder });
+      expect(asked.connects.map((c) => c.folder)).toEqual([given]);
+    }
+  });
+
   it("changes nothing on the computer when tools are not to be connected", async () => {
     const off = await run({}, { connectTools: false });
     expect(off.connects).toEqual([]);
@@ -169,7 +203,7 @@ describe("what was already there", () => {
   it("keeps a mode someone chose and says what it is; one never chosen is asked about", async () => {
     await run({ yes: [false, false] });
     const kept = await run({ interactive: false });
-    expect(kept.notes).toContain("Risky commands are recorded and run");
+    expect(kept.notes).toContain("Risky commands there are recorded and run");
     expect((await state()).mode).toBe("notify");
 
     email = `person${++people}@example.test`;
@@ -186,8 +220,74 @@ describe("with the real connect", { timeout: 120_000 }, () => {
   const real = (home: string) => async ({ address, code, folder }: Connect) => {
     const ran = await runNode(CLI, ["connect", "--hub", address, ...(code ? ["--code", code] : []), "--folder", folder, "--json"], cliEnv(home));
     if (ran.code !== 0) return { ok: false, output: ran.err };
-    return { ok: true, output: "", ...JSON.parse(ran.out.trim().split("\n").at(-1)!) as { tools: string[]; notes: string[] } };
+    const { tools, folder: project, notes } = JSON.parse(ran.out.trim().split("\n").at(-1)!) as { tools: string[]; folder: string | null; notes: string[] };
+    return { ok: true, output: "", tools, project, notes };
   };
+  /** The console, as this person. */
+  const console_ = async () => {
+    const opened = await fetch(await link(), { redirect: "manual" });
+    const cookie = opened.headers.getSetCookie().find((c) => c.startsWith("oc_session="))!.split(";")[0];
+    return async (method: string, route: string, body?: unknown, workspace = "") => {
+      const res = await fetch(`${hub.url}${route}`, { method, headers: { cookie, "content-type": "application/json", "x-opencadre-workspace": workspace }, body: body ? JSON.stringify(body) : undefined });
+      expect(res.ok, `${method} ${route}: ${res.status}`).toBe(true);
+      return res.json();
+    };
+  };
+
+  it("connect says so when the folder it ran in could not be turned on", async () => {
+    const home = homeWith("claude");
+    const folder = path.join(tmpDir("oc-setup-name-"), "我的项目");
+    mkdirSync(folder);
+    const straight = await run({}, { home, connect: (c: Connect) => real(home)({ ...c, folder }) });
+    expect(straight.connected).toEqual([]);
+    expect(straight.notes).toContain("could not be turned on");
+    expect(straight.notes).toContain("its name has no English letters or digits");
+  });
+
+  it("reports and sets the workspace this computer is in, not another of the person's", async () => {
+    const home = homeWith("claude");
+    await run({ yes: [false, true] }, { home, connect: real(home) });
+    const call = await console_();
+    const { workspace } = await call("POST", "/v1/workspaces", { name: "Acme" }) as { workspace: { orgId: string } };
+    const again = await run({ interactive: false }, { home });
+    expect(again.asked).toEqual([]);
+    expect(again.notes).toContain("Claude Code is already connected");
+    expect(again.notes).toContain("Risky commands there are recorded and run");
+    expect((await call("GET", "/v1/clearance-policy", undefined, workspace.orgId) as { policy: { source: string } }).policy.source).toBe("default");
+
+    // Someone else's computer connection: nothing of theirs or this person's is touched.
+    email = `person${++people}@example.test`;
+    const stranger = await run({}, { home });
+    expect(stranger.connects).toEqual([]);
+    expect(stranger.notes).toContain("a workspace on this hub that you are not in");
+  });
+
+  it("sets up again a computer whose tools are listed while no folder is on", async () => {
+    const home = homeWith("claude");
+    await run({}, { home, connect: real(home) });
+    const call = await console_();
+    const { workspaces } = await call("GET", "/v1/auth/me") as { workspaces: { orgId: string }[] };
+    const { projects } = await call("GET", "/v1/org/projects", undefined, workspaces[0].orgId) as { projects: { projectKey: string; enabled: boolean }[] };
+    for (const p of projects.filter((p) => p.enabled)) await call("PUT", "/v1/org/projects", { projectKey: p.projectKey, enabled: false }, workspaces[0].orgId);
+    const again = await run({}, { home, connect: real(home) });
+    expect(again.connected).toEqual(["claude-code"]);
+    expect(again.notes).toContain("Risky commands there wait for your OK.");
+  });
+
+  it("knows this hub by its other local address, and sets it up again under the one in use", async () => {
+    const home = homeWith("claude");
+    await run({}, { home, connect: real(home) });
+    const file = path.join(home, ".opencadre", "credentials.json");
+    const other = hub.url.includes("127.0.0.1") ? hub.url.replace("127.0.0.1", "localhost") : hub.url.replace("localhost", "127.0.0.1");
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll(hub.url, other));
+    const again = await run({}, { home, folder: tmpDir("oc-setup-other-") });
+    expect(again.connects).toMatchObject([{ address: hub.url, hub: other, code: undefined }]);
+    // Another port on this computer may be this hub, started differently, so it says what to do.
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll(other, "http://localhost:9"));
+    const moved = await run({}, { home });
+    expect(moved.connects).toEqual([]);
+    expect(moved.notes).toContain("on another port, start it on that port again");
+  });
 
   it("names only the tools it set up, picks up a new one next time, and finishes a connect that was cut short", async () => {
     const home = homeWith("claude");
@@ -216,7 +316,7 @@ describe("with the real connect", { timeout: 120_000 }, () => {
     await run({}, { home, connect: real(home) });
     const again = await run({}, { home });
     expect(again.connects).toEqual([]);
-    expect(again.notes).toContain("Claude Code is already connected.");
+    expect(again.notes).toContain("Claude Code is already connected, in the folders turned on");
     const other = tmpDir("oc-setup-other-");
     expect((await run({}, { home, folder: other })).connects).toMatchObject([{ folder: other, code: undefined }]);
   });
@@ -238,7 +338,7 @@ describe("running the connect command", () => {
     const folder = path.join("C:", 'a & b "c" 100%');
     const ran = await runConnect({ cliUrl, address, code: "ocd_ABCDE12345", folder }, { npx });
     delete process.env.OPENCADRE_DB_PATH_FOR_TEST;
-    expect(ran).toEqual({ ok: true, output: "", tools: ["-y", cliUrl, "connect", "--hub", address, "--code", "ocd_ABCDE12345", "--folder", folder, "--json"], notes: [process.cwd()] });
+    expect(ran).toEqual({ ok: true, output: "", project: undefined, tools: ["-y", cliUrl, "connect", "--hub", address, "--code", "ocd_ABCDE12345", "--folder", folder, "--json"], notes: [process.cwd()] });
   });
 
   it("does not run a package from anywhere but this hub", async () => {
@@ -284,6 +384,15 @@ it("a started program gets the person's npm settings, and neither the hub's toke
   };
   const { NoDefaultCurrentDirectoryInExePath: _, ...rest } = childEnv(env) as Record<string, string>;
   expect(rest).toEqual({ npm_config_registry: "https://r.example", PATH: "/bin", OPENCADRE_HOOK_HOME: "/h" });
+});
+
+it.skipIf(process.platform === "win32")("finds npx through PATH when npm is not next to node", () => {
+  const dir = realpathSync(tmpDir("oc-setup-path-"));
+  for (const d of ["bin", "node", "npm"]) mkdirSync(path.join(dir, d));
+  writeFileSync(path.join(dir, "npm", "npx-cli.js"), "");
+  symlinkSync(path.join(dir, "npm", "npx-cli.js"), path.join(dir, "bin", "npx"));
+  expect(npxScript({ PATH: `relative:${path.join(dir, "bin")}` }, path.join(dir, "node", "node"))).toBe(path.join(dir, "npm", "npx-cli.js"));
+  expect(npxScript({ PATH: "relative" }, path.join(dir, "node", "node"))).toBeUndefined();
 });
 
 it("reads a folder the way people paste one", () => {

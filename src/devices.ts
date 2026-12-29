@@ -937,12 +937,12 @@ function computerFor(bearer: string | undefined): { ok: true; device: DeviceRow 
 
 /** GET /v1/devices/me: `opencadre connect` with no code checks its stored credential and learns the computer's name and
  * tool before setting anything up again. Creates nothing and refreshes nothing. */
-export function describeComputer(bearer: string | undefined): { ok: true; deviceId: string; name: string; client: string; tools: string[] } | DeviceRefusal {
+export function describeComputer(bearer: string | undefined): { ok: true; deviceId: string; workspaceId: string; name: string; client: string; tools: string[] } | DeviceRefusal {
   const found = computerFor(bearer);
   if (!found.ok) return found;
   const { device } = found;
   const row = db.prepare(`SELECT tools FROM devices WHERE id = ?`).get(device.id) as { tools: string | null };
-  return { ok: true, deviceId: device.id, name: device.name, client: device.client, tools: deviceTools(row.tools, device.client, null) };
+  return { ok: true, deviceId: device.id, workspaceId: device.org_id, name: device.name, client: device.client, tools: deviceTools(row.tools, device.client, null) };
 }
 
 /** GET /v1/devices/projects: the workspace's enabled project keys, for the computer's local allowlist. Asked with the

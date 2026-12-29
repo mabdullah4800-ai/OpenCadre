@@ -33,7 +33,10 @@ const START_TIMEOUT_MS = 60_000;
 // Installed by npm or npx, rather than a checkout.
 const PACKAGED = basename(dirname(resolve(ROOT))) === "node_modules";
 const DEFAULT_DB = PACKAGED ? join(homedir(), ".opencadre", "hub", "opencadre.db") : join(ROOT, "data", "opencadre.db");
-const COMMAND = PACKAGED ? "npx opencadre" : `node scripts/quickstart.mjs${process.argv.includes("--setup") ? " --setup" : ""}`;
+const SETUP = process.argv.includes("--setup");
+const COMMAND = PACKAGED ? "npx opencadre" : SETUP ? "npm run setup" : "node scripts/quickstart.mjs";
+/** The command to run again, with these options. npm passes on only what follows `--`. */
+const commandWith = (...args) => [COMMAND, ...(args.length && !PACKAGED && SETUP ? ["--"] : []), ...args].join(" ");
 
 const say = (text) => process.stdout.write(`${text}\n`);
 const stop = (message) => {
@@ -133,7 +136,7 @@ To run a second hub beside it, give it its own port (--port) and its own databas
       break;
     }
   }
-  stop(`${why}\nPick another port:\n\n  ${COMMAND} --port ${other}`);
+  stop(`${why}\nPick another port:\n\n  ${commandWith("--port", other)}`);
 }
 
 async function untilHealthy(base) {
@@ -224,12 +227,13 @@ if (setup) {
   });
   if (connect && !interactive && !yes) notes.push("Your AI tools were not connected, because nobody was there to ask. Run this again with --yes to connect them.");
   const opened = open && (interactive || yes);
+  const again = commandWith(...(port === 8787 ? [] : ["--port", port]), ...(email === "you@example.com" ? [] : ["--email", email]));
   const link = await signInLink();
   if (opened) openBrowser(link);
-  // The link is the person's sign-in, and a signed-in person can approve commands. So it is only ever shown on a terminal:
-  // when a program reads this output, such as an AI that ran the command for someone, it is not in it.
-  const signIn = process.stdout.isTTY ? `Open the console with this link. It works once and expires in 10 minutes:\n\n   ${link}`
-    : `${opened ? "The console is opening in your browser. If it does not, stop" : "To open the console, stop"} this and run it in your own terminal, which shows a sign-in link.`;
+  // The link is the person's sign-in, and a signed-in person can approve commands. So it is shown only when someone is
+  // answering at a terminal, and not when a program may be reading this, such as an AI that ran it for someone with --yes.
+  const signIn = interactive ? `Open the console with this link. It works once and expires in 10 minutes:\n\n   ${link}`
+    : `${opened ? "The console is opening in your browser. If it does not, stop" : "To open the console, stop"} this and run ${again} in your own terminal, which shows a sign-in link.`;
   say(`
 OpenCadre is running at ${address}. Only this computer can reach it.
 
@@ -238,7 +242,7 @@ ${notes.map((note) => `- ${note}`).join("\n")}
 ${signIn}
 
 Keep this window open: closing it stops OpenCadre. Your data stays in ${inMemory ? "memory only, and goes when it stops" : database}.
-Run ${COMMAND} again for a new link.`);
+Run ${again} for a new link.`);
 } else {
   const link = { url: await signInLink() };
   say(`

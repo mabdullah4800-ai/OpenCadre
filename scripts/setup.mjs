@@ -5,13 +5,14 @@
 // It never touches a computer whose tools already use another hub: they would be moved off it.
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { detectClients, readExistingServer } from "../cli/lib/clients.mjs";
 import { CONNECT_CLIENTS, readStoredCredential } from "../cli/lib/device.mjs";
+import { projectHeaders } from "./opencadre-config.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const CONNECT_TIMEOUT_MS = 180_000;
@@ -79,6 +80,10 @@ export function npxScript(env = process.env, node = process.execPath) {
     env.npm_execpath && join(dirname(env.npm_execpath), "npx-cli.js"),
     join(beside, "node_modules", "npm", "bin", "npx-cli.js"),
     join(beside, "..", "lib", "node_modules", "npm", "bin", "npx-cli.js"),
+    // Homebrew and Linux packages keep npm elsewhere. There, npx on PATH is a link to the script itself.
+    ...(process.platform === "win32" ? [] : (env.PATH ?? "").split(delimiter).filter(isAbsolute).map((dir) => {
+      try { return realpathSync(join(dir, "npx")); } catch { return ""; }
+    }).filter((p) => basename(p) === "npx-cli.js")),
   ].find((p) => p && existsSync(p));
 }
 
@@ -95,20 +100,23 @@ function killTree(child) {
 
 /** Runs this hub's own connect, the command the console shows, for `folder`. Not spawnSync: the hub answers it from this
  * process. It starts in OpenCadre's folder and is told which one to connect, so nothing in a project can stand in for
- * npx or change how it runs. Returns { ok, output, tools, notes }; it and everything it started are gone by then. */
-export function runConnect({ cliUrl, address, code, folder }, { npx = npxScript(), timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
+ * npx or change how it runs. `hub` is the address this computer already knows the hub by, when that is not `address`.
+ * Returns { ok, output, tools, project, notes }; it and everything it started are gone by then. */
+export function runConnect({ cliUrl, address, hub = address, code, folder }, { npx = npxScript(), timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
   if (!npx) return Promise.resolve({ ok: false, output: "npx was not found next to this Node." });
   if (!cliUrl?.startsWith(`${address}/cli/`)) return Promise.resolve({ ok: false, output: "The hub gave an unexpected connect command." });
   return new Promise((done) => {
     let out = "";
     let err = "";
-    const child = spawn(process.execPath, [npx, "-y", cliUrl, "connect", "--hub", address, ...(code ? ["--code", code] : []), "--folder", folder, "--json"], {
+    const child = spawn(process.execPath, [npx, "-y", cliUrl, "connect", "--hub", hub, ...(code ? ["--code", code] : []), "--folder", folder, "--json"], {
       cwd: ROOT, env: childEnv(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32",
     });
     const stop = () => killTree(child);
+    const hangup = () => process.exit(129); // the terminal was closed: end as Node would have, which runs `stop`
     const finish = (result) => {
       clearTimeout(timer);
       process.off("SIGINT", stop);
+      process.off("SIGHUP", hangup);
       process.off("exit", stop);
       done(result);
     };
@@ -117,6 +125,7 @@ export function runConnect({ cliUrl, address, code, folder }, { npx = npxScript(
       finish({ ok: false, output: `Connecting took longer than ${Math.round(timeoutMs / 1000)} seconds and was stopped.` });
     }, timeoutMs);
     process.prependOnceListener("SIGINT", stop);
+    process.once("SIGHUP", hangup);
     process.once("exit", stop);
     child.stdout.on("data", (c) => (out += c));
     child.stderr.on("data", (c) => (err += c));
@@ -124,8 +133,8 @@ export function runConnect({ cliUrl, address, code, folder }, { npx = npxScript(
     child.once("close", (status) => {
       if (status !== 0) return finish({ ok: false, output: `${err}\n${out}`.trim() || `Connecting ended with code ${status}.` });
       try {
-        const { tools, notes } = JSON.parse(out.trim().split("\n").at(-1));
-        finish({ ok: true, output: "", tools, notes });
+        const { tools, folder: project, notes } = JSON.parse(out.trim().split("\n").at(-1));
+        finish({ ok: true, output: "", tools, project, notes });
       } catch {
         finish({ ok: false, output: `Connecting did not say what it set up.\n${out}`.trim() });
       }
@@ -133,21 +142,30 @@ export function runConnect({ cliUrl, address, code, folder }, { npx = npxScript(
   });
 }
 
-/** What the hub knows about the computer this credential is for, or null when it does not know it. */
-const thisComputer = (base, credential) =>
-  fetch(`${base}/v1/devices/me`, { headers: { authorization: `Bearer ${credential}` } }).then((r) => (r.ok ? r.json() : null), () => null);
+const asComputer = (base, credential, path) =>
+  fetch(`${base}${path}`, { headers: { authorization: `Bearer ${credential}` } }).then((r) => (r.ok ? r.json() : null), () => null);
+
+const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/;
+/** An address with one spelling of "this computer", so the same hub is not taken for two. */
+function hubAt(address) {
+  try {
+    const url = new URL(address);
+    if (LOOPBACK.test(url.hostname)) url.hostname = "localhost";
+    return url.origin;
+  } catch {
+    return "another hub"; // not an address this can compare
+  }
+}
 
 /** Another hub that tools on this computer use, as { tools, hub }, or null. A computer connection is in credentials.json;
  * an agent with its own key is in that tool's own settings. */
-function otherHub(home, tools, address) {
-  const stored = readStoredCredential({ home });
-  if (stored && stored.hub !== address) return { hub: stored.hub, tools };
+function otherHub(home, tools, address, stored) {
+  if (stored && hubAt(stored.hub) !== hubAt(address)) return { hub: stored.hub, tools };
   for (const tool of tools) {
     const server = readExistingServer({ home, client: tool });
     if (!server.found || server.sessionServer || !server.url) continue;
-    let origin = "another hub";
-    try { origin = new URL(server.url).origin; } catch { /* not an address this can compare */ }
-    if (origin !== address) return { hub: origin, tools: [tool] };
+    const hub = hubAt(server.url);
+    if (hub !== hubAt(address)) return { hub, tools: [tool] };
   }
   return null;
 }
@@ -161,31 +179,52 @@ export function typedFolder(typed, base, home = homedir()) {
   if (/^~(?=$|[\\/])/.test(text)) text = join(home, text.slice(1));
   return resolve(base, text);
 }
-const isFolder = (path) => existsSync(path) && statSync(path).isDirectory();
+/** Why a folder cannot be used, or null. OpenCadre knows a folder by its name, or its repository's, in A-Z and 0-9. */
+const folderProblem = (path) => !existsSync(path) || !statSync(path).isDirectory() ? `There is no folder at ${path}`
+  : Object.keys(projectHeaders(path)).length === 0 ? `OpenCadre cannot use ${path} yet, because its name has no English letters or digits` : null;
 
 /** The folder to connect as { folder }, or { problem }. At the keyboard it asks until there is one. */
 async function chooseFolder({ chosen, cwd, fallback, home, ask, say }) {
   if (chosen !== undefined) {
     const folder = typedFolder(chosen, cwd, home);
-    return isFolder(folder) ? { folder } : { problem: `There is no folder at ${folder}, so your AI tools were not connected. Run this again with a folder that exists.` };
+    const why = folderProblem(folder);
+    return why ? { problem: `${why}. Your AI tools were not connected. Run this again with another folder.` } : { folder };
   }
+  const offered = fallback && !folderProblem(resolve(fallback)) ? fallback : undefined;
   for (;;) {
-    const typed = await ask.text("\nWhich folder do you want your AIs to work together in?", fallback);
+    const typed = await ask.text("\nWhich folder do you want your AIs to work together in?", offered);
     if (typed) {
       const folder = typedFolder(typed, cwd, home);
-      if (isFolder(folder)) return { folder };
-      say(`There is no folder at ${folder}.`);
+      const why = folderProblem(folder);
+      if (!why) return { folder };
+      say(`${why}.`);
     }
     if (!ask.interactive) return { problem: "Your AI tools were not connected, because no folder was given. Run this again with --folder and the folder your AIs should work in." };
   }
 }
 
 const RISKY = "\nMake risky commands, such as deleting folders or force-pushing, wait for your OK?";
+/** What happens to a risky command, for tools that are connected in a folder that is on. */
 const MODE_NOTE = {
-  ask: "Risky commands wait for your OK. Change this under Settings > Safety.",
-  strict: "Risky commands wait for your OK (Strict). Change this under Settings > Safety.",
-  notify: "Risky commands are recorded and run. To make them wait for you, choose Ask under Settings > Safety.",
-  off: "Risky commands run without being recorded. To make them wait for you, choose Ask under Settings > Safety.",
+  ask: "Risky commands there wait for your OK. Change this under Settings > Safety.",
+  strict: "Risky commands there wait for your OK (Strict). Change this under Settings > Safety.",
+  notify: "Risky commands there are recorded and run. To make them wait for you, choose Ask under Settings > Safety.",
+  off: "Risky commands there run without being recorded. To make them wait for you, choose Ask under Settings > Safety.",
+};
+/** The same, when nothing was connected: a setting, not something that is happening. */
+const MODE_LATER = {
+  ask: "Once an AI tool is connected, its risky commands will wait for your OK.",
+  strict: "Once an AI tool is connected, its risky commands will wait for your OK (Strict).",
+  notify: "Once an AI tool is connected, its risky commands will be recorded and will run without waiting.",
+  off: "Once an AI tool is connected, its risky commands will run without being recorded.",
+};
+/** What a person must do in a tool before its risky commands wait, or what never will. */
+const FIRST = {
+  codex: "In Codex, trust the OpenCadre hooks under Settings > Hooks. Until you do, risky commands in Codex do not wait for your OK.",
+  cursor: "In Cursor, allow the OpenCadre server and hooks if it asks. Until you do, risky commands in Cursor do not wait for your OK.",
+  gemini: "In Gemini CLI, trust the folder. Until you do, risky commands in Gemini CLI do not wait for your OK.",
+  goose: "In Goose, commands run by its subagents or code mode do not wait for your OK.",
+  windsurf: "In Windsurf, only Cascade's commands wait for your OK.",
 };
 
 /**
@@ -201,7 +240,13 @@ export async function firstRun({ base, address, link, ask, say, folder: chosen, 
   };
   try {
     const call = await signedIn(base, link);
-    let [workspace] = (await call("GET", "/v1/auth/me")).workspaces;
+    const stored = readStoredCredential({ home });
+    const here = stored && hubAt(stored.hub) === hubAt(address);
+    const computer = here && await asComputer(base, stored.credential, "/v1/devices/me");
+    const { workspaces } = await call("GET", "/v1/auth/me");
+    // The workspace this computer is in, not just any of the person's: its setting is the one that counts here.
+    let workspace = computer ? workspaces.find((w) => w.orgId === computer.workspaceId) : workspaces[0];
+    if (computer && !workspace) return end("This computer is connected to a workspace on this hub that you are not in, so nothing was changed.");
     // Asked before the workspace exists: stopping here leaves nothing, so the next run asks again.
     let hold = workspace ? undefined : await ask.yes(RISKY);
     if (!workspace) ({ workspace } = await call("POST", "/v1/workspaces", { name: WORKSPACE_NAME }));
@@ -211,47 +256,57 @@ export async function firstRun({ base, address, link, ask, say, folder: chosen, 
       hold ??= await ask.yes(RISKY);
       ({ policy } = await call("PUT", "/v1/clearance-policy", { project: "", mode: hold ? "ask" : "notify" }, workspace.orgId));
     }
-    notes.push(MODE_NOTE[policy.mode]);
-    if (!connectTools) return end();
+    const notConnected = (note) => {
+      if (note) notes.push(note);
+      return end(MODE_LATER[policy.mode]);
+    };
+    if (!connectTools) return notConnected();
 
     const found = detectClients(home).filter((t) => CONNECT_CLIENTS.includes(t));
-    const other = otherHub(home, found, address);
+    const other = otherHub(home, found, address, stored);
     if (other) {
       const those = other.tools.length ? names(other.tools) : "This computer";
-      return end(`${those} ${other.tools.length > 1 ? "are" : "is"} connected to ${other.hub}, so your AI tools were left alone. To use this hub instead, choose "Add a computer" in the console.`);
+      const onThisComputer = /^https?:\/\/localhost(:|$)/.test(hubAt(other.hub));
+      return end(`${those} ${other.tools.length > 1 ? "are" : "is"} connected to ${other.hub}, so your AI tools were left alone. ${onThisComputer
+        ? "If that is this same OpenCadre on another port, start it on that port again." : 'To use this hub instead, choose "Add a computer" in the console.'}`);
     }
-    if (found.length === 0) return end("No supported AI tool was found on this computer. Install one, such as Claude Code or Codex, then run this again.");
+    if (found.length === 0) return notConnected("No supported AI tool was found on this computer. Install one, such as Claude Code or Codex, then run this again.");
 
-    // connect tells the hub which tools it set up as its last step, so one missing there is new, or was cut short.
-    const stored = readStoredCredential({ home });
-    const computer = stored && await thisComputer(base, stored.credential);
-    const missing = found.filter((t) => !computer?.tools?.includes(t));
+    // connect tells the hub which tools it set up as its last step, so one missing there is new, or was cut short. With no
+    // folder on, none of them has OpenCadre anywhere, whatever is listed.
+    const folders = computer && (await asComputer(base, stored.credential, "/v1/devices/projects"))?.projects;
+    const missing = folders?.length ? found.filter((t) => !computer.tools?.includes(t)) : found;
     if (missing.length === 0 && chosen === undefined) {
-      return end(`${names(found)} ${found.length === 1 ? "is" : "are"} already connected. To use another folder, run this again with --folder and that folder.`);
+      notes.push(`${names(found)} ${found.length === 1 ? "is" : "are"} already connected, in the folders turned on under Settings > Projects. To add one, run this again with --folder and that folder.`);
+      return end(MODE_NOTE[policy.mode]);
     }
     const asking = missing.length ? missing : found;
     if (!await ask.yes(`\nFound ${names(asking)}. Connect ${asking.length === 1 ? "it" : "them"}? Changed settings files are backed up first.`)) {
-      return end('Your AI tools were not connected. To do it later, use "Add a computer" in the console.');
+      return notConnected('Your AI tools were not connected. To do it later, use "Add a computer" in the console.');
     }
     const { folder, problem } = await chooseFolder({ chosen, cwd, fallback, home, ask, say });
-    if (problem) return end(problem);
+    if (problem) return notConnected(problem);
 
     say(`\nConnecting ${names(asking)}...`);
     // A computer the hub knows is set up again as itself, with no new code.
     const { command } = computer ? {} : await call("POST", "/v1/org/devices", { name: hostname().slice(0, 40) || "This computer" }, workspace.orgId);
     const [, cliUrl, code] = command ? /^npx -y (\S+) connect --hub \S+ --code (ocd_[A-Za-z0-9]{10})$/.exec(command) ?? [] : [null, computer.cliUrl];
-    const result = await connect({ cliUrl, address, code, folder });
+    const result = await connect({ cliUrl, address, hub: computer ? stored.hub : address, code, folder });
     if (!result.ok) {
       say(`\n${result.output}`);
-      return end('Your AI tools could not be connected; the reason is above. The hub is running: use "Add a computer" in the console to try again.');
+      return notConnected('Your AI tools could not be connected; the reason is above. The hub is running: use "Add a computer" in the console to try again.');
     }
-    const { tools } = result;
-    notes.push(`Connected ${names(tools)} in ${folder}. Restart ${tools.length === 1 ? "it" : "them"}, then open a chat in that folder.`);
-    if (tools.includes("codex")) notes.push("In Codex, also trust the OpenCadre hooks under Settings > Hooks. Until you do, risky commands in Codex do not wait for your OK.");
+    const { tools, project } = result;
+    if (project) {
+      notes.push(`Connected ${names(tools)} in ${folder}. Restart ${tools.length === 1 ? "it" : "them"}, then open a chat in that folder.`, MODE_NOTE[policy.mode]);
+      if (policy.mode === "ask" || policy.mode === "strict") notes.push(...tools.map((t) => FIRST[t]).filter(Boolean));
+    } else {
+      notes.push(`${names(tools)} ${tools.length === 1 ? "was" : "were"} set up, but ${folder} could not be turned on. Until it is, risky commands there run without asking you.`);
+    }
     const left = found.filter((t) => !tools.includes(t));
     if (left.length) notes.push(`Not connected: ${names(left)}. Risky commands there do not wait for your OK.`);
-    notes.push(...result.notes);
-    return end(null, tools);
+    notes.push(...result.notes, `What each tool can do is in ${join(home, ".opencadre", "last-connect.txt")}.`);
+    return end(null, project ? tools : []);
   } catch (err) {
     return end(`Setup stopped early: ${err.message.replace(/\.$/, "")}. The hub is running, so you can finish in the console.`);
   }

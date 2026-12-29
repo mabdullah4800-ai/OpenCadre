@@ -869,6 +869,8 @@ async function recordTools(hub, credential, tools) {
   }
 }
 
+const NO_PROJECT_NAME = "This folder isn't turned on, because OpenCadre can't tell it apart: its name has no English letters or digits. Until you run this again in a folder that has some in its name, chats here have no OpenCadre and risky commands here run without asking.";
+
 async function connectMachine(opts) {
   const { home, code } = opts;
   // No code: re-run setup with the credential this computer holds (--hub, if given, picks which one).
@@ -1263,8 +1265,6 @@ async function connectMachine(opts) {
 
   // A re-run already proved its credential before writing anything.
   if (!rerun) await checkDeviceCredential(hub, credential);
-  const toolsNotRecorded = await recordTools(hub, credential, tools);
-  if (toolsNotRecorded) notes.push(`The hub didn't record which tools this computer runs (${toolsNotRecorded}), so the console may not list them yet. Everything else is set up.`);
 
   // The chat running this command (Claude Code sets the session ids in its Bash tool) keeps working as its agent now,
   // resolved exactly as its hooks will resolve it: a named agent for this folder wins, else this session's own identity.
@@ -1297,6 +1297,7 @@ async function connectMachine(opts) {
   // `source` the hub's real error text survives into the note instead, which is the thing a reader
   // can act on. Credit to the reviewer who spotted this; the PR did not claim it.
   const projectHere = projectHeaders(process.cwd());
+  if (Object.keys(projectHere).length === 0) notes.push(NO_PROJECT_NAME);
   // projectHeaders() documents {} as "this folder names no project", so an empty object is the
   // guard: without a project key the hub would refuse with a 400 telling us to send one.
   if (credential && Object.keys(projectHere).length > 0) {
@@ -1313,6 +1314,9 @@ async function connectMachine(opts) {
     const synced = await syncProjectAllowlist({ hub, credential, home });
     if (!synced.ok && synced.reason !== "hub_cannot_list") notes.push(`This computer couldn't fetch its list of enabled projects yet (${synced.reason}); it will try again when a chat starts.`);
   }
+  // Last, after the folder is on: a tool the hub lists is one whose setup got this far (scripts/setup.mjs relies on it).
+  const toolsNotRecorded = await recordTools(hub, credential, tools);
+  if (toolsNotRecorded) notes.push(`The hub didn't record which tools this computer runs (${toolsNotRecorded}), so the console may not list them yet. Everything else is set up.`);
   // The connect-time join creates this chat's session (hooks only ever resolve one that exists), so
   // it stays chat-only: a terminal has no chat to seat.
   if (here.source === "device" && enabled) {
