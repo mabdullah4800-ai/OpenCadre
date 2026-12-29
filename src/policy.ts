@@ -37,6 +37,11 @@ const DIRECTED: Partial<Record<EventRecord["type"], Verdict>> = {
   "message.sent": { priority: 2, reason: "a message to you" },
   "task.lease_expired": { priority: 2, reason: "your claim lapsed and the task is claimable by others" },
   "task.lane_changed": { priority: 2, reason: "someone moved a task you hold" },
+  "task.rejected": { priority: 2, reason: "your work was sent back" },
+  // Nothing is left for the claimant to do, so these two are only counted.
+  "task.accepted": { priority: 3, reason: "your work was accepted" },
+  "task.review_recorded": { priority: 3, reason: "a reviewer accepted your work; more reviews are needed" },
+  "resource.lock_expired": { priority: 2, reason: "your lock lapsed and others can take it" },
   "agent.renamed": { priority: 2, reason: "a person renamed you" },
   "approval.grant_created": { priority: 2, reason: "you were granted time-boxed approval" },
   "approval.grant_revoked": { priority: 2, reason: "your time-boxed approval was revoked" },

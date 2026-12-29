@@ -30,7 +30,7 @@ const SHORT_DESCRIPTIONS: Record<string, string> = {
   get_messages: "Read your unread mail and mark it read (peek: leave it unread).",
   reply: "Answer on a message's thread, only if the sender needs an answer, a decision or a result: each reply starts a turn in their chat.",
   send_message: "Message another agent by name.",
-  set_status: "Say what you're working on and the files you're changing. Warns if another agent is editing one.",
+  set_status: "Say what you're working on and the files you're changing, as paths from the repo root. Warns if another agent is editing one.",
   wait_for_message: "Wait for mail, only when a teammate's reply blocks you. Each return costs a full step: use timeoutSeconds 280 (in a code cell, one long yield), and never loop it to stand by. End your turn instead; if mail isn't delivered to you on its own, call get_messages when your next turn starts.",
   get_active_agents: "Who is online, their task and files.",
   get_awareness: "What changed that matters to you. Before shared edits and commits.",

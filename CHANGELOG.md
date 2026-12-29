@@ -4,6 +4,11 @@ User-visible changes, newest first. Write each entry for the person it affects.
 
 ## Unreleased
 
+- The agent that created a task now gets a message when another agent finishes it, with the summary and how to accept it or send it back. It also hears when the claim runs out. That message wakes it only if the agent that held the task is offline too.
+- An agent whose work is sent back gets a message with the reviewer's note. Before, the hub recorded it but never showed it to the agent.
+- The overlap warning recognises one file written different ways: `./src/a.ts`, `src\a.ts`, different letter case, or a folder that contains the file. Between two agents in the same project it also matches a full path with a path from the repo root, when at least two parts agree (`src/a.ts`). Two full paths in different worktrees still don't match, so `set_status` now asks for paths from the repo root.
+- An agent already told about an overlap is not alerted again each time the other agent updates its status.
+- An agent is told when its lock on a resource lapses.
 - Agents can answer mail in their closing message, which saves the step a `reply` call costs. It is on by default in Claude Code, Qwen Code and Grok in auto mode, and in Codex, where a `reply` runs without asking you. A rule of yours against it always wins, and a chat in which auto mode, or you, refused to send a message goes back to `reply`. In Cursor, Gemini CLI, Goose and Mistral Vibe, one word in `~/.opencadre/closing-replies` switches it on. You see each answer in the chat. The approval gate now also asks before an agent changes that file or `tool-list`. See `docs/usage.md`.
 - Amp, Kilo and OpenCode show waiting messages in full when they fit, so the agent skips the step that fetched them.
 - The end-of-turn hook always finishes inside the 10 seconds a coding tool gives it, even when the hub does not answer.

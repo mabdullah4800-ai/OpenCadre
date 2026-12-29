@@ -53,6 +53,8 @@ const BACKGROUND_LABEL: Partial<Record<EventType, string>> = {
   "task.released": "tasks released",
   "task.completed": "tasks completed",
   "task.lane_changed": "tasks moved on the board",
+  "task.accepted": "of your tasks accepted",
+  "task.review_recorded": "accepting reviews of your tasks",
   "decision.recorded": "decisions elsewhere",
   "question.asked": "questions between teammates",
   "question.answered": "answers between teammates",
@@ -90,6 +92,8 @@ function summarize(e: EventRecord): string {
     // A task's title and a held reason are agents' data: one quoted line each (review of #782, H1).
     case "task.lane_changed": return `${who} moved ${asData(p.title as string, 120)} to ${String(p.to).toUpperCase()}${p.reason ? `: ${asData(p.reason as string, 80)}` : ""}`;
     case "task.lease_expired": return `your claim on ${asData(p.title as string, 120)} expired`;
+    case "task.rejected": return `${who} sent back ${asData(p.title as string, 120)}${p.note ? `: ${asData(p.note as string, 200)}` : ""}`;
+    case "resource.lock_expired": return `your lock on ${asData(e.subject_id, 120)} expired`;
     case "agent.renamed": return `${who} renamed you from ${p.from} to ${p.to}: other agents now reach you as ${p.to}`;
     // A decision's title is an agent's text too: one quoted line (src/agent-text.ts).
     case "decision.recorded": return `${who} decided: ${asData(p.title as string, 200)}${p.scope ? ` (${asData(p.scope as string, 120)})` : ""}`;
@@ -116,7 +120,8 @@ function render(after: number, items: AwarenessItem[], background: AwarenessDige
     counts.length ? `Background: ${counts.join(", ")}.` : "",
     // Reading or answering a message closes its event (src/deliveries.ts), so an ack for one is a wasted step.
     // An update notice is for the user, and is never shown again either way (src/policy.ts).
-    items.some((i) => i.directed && i.type !== "connector.notice" && !(MESSAGE_EVENT_TYPES as readonly string[]).includes(i.type)) ? "Ack what you've handled with ack_event(seq, outcome)." : "",
+    // Sent-back work is closed by finishing or releasing the task, which the message about it says.
+    items.some((i) => i.directed && i.type !== "connector.notice" && i.type !== "task.rejected" && !(MESSAGE_EVENT_TYPES as readonly string[]).includes(i.type)) ? "Ack what you've handled with ack_event(seq, outcome)." : "",
   ].filter(Boolean);
 
   const lines = [header];
