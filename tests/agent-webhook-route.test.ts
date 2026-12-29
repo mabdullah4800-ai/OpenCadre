@@ -462,12 +462,15 @@ describe("a retry chain after the webhook changes", () => {
   // Retries carry the message body and the header that were current at send time, so once the webhook changes or is
   // cleared, the old chain must stop: never another POST to the old address, and never the old body under the old key.
   const sent = (r: { received: Array<{ body: Record<string, unknown> }> }) => r.received.map((x) => [x.body.body, x.body.attempt]);
+  /** These tests act while a chain sleeps before its retry. GitHub's Intel Mac runner once took longer than the sleep, so on
+   * CI every wait is three times as long, keeping their order. */
+  const ms = (local: number) => (process.env.CI ? 3 : 1) * local;
   /** Answers 503 to the first POST, then 200: a webhook that was failing and now works. */
   const failsOnce = () => { let n = 0; return () => (n++ === 0 ? 503 : 200); };
 
   it("stops at once when the webhook is cleared mid-retry, and the clear wakes nothing", async () => {
     vi.stubEnv("OPENCADRE_WEBHOOK_ALLOW_PRIVATE", "1");
-    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", "150,150,150");
+    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", `${ms(400)},${ms(400)}`);
     const old = await wakeReceiver(503);
     try {
       const w = await workspace();
@@ -475,7 +478,7 @@ describe("a retry chain after the webhook changes", () => {
       await sendMessage(w.orgId, { id: w.admin.decider.id, name: w.admin.decider.name }, "Grok Bot", "the body");
       await vi.waitFor(() => expect(old.received).toHaveLength(1));
       await call("PUT", w.botId, w.admin, { url: null });
-      await new Promise((resolve) => setTimeout(resolve, 700));
+      await new Promise((resolve) => setTimeout(resolve, ms(900)));
       expect(old.received).toHaveLength(1);
     } finally { await old.close(); }
   });
@@ -484,7 +487,7 @@ describe("a retry chain after the webhook changes", () => {
   // stops, and the mail already waiting must still reach the fixed webhook without waiting for another message.
   it("fixing a failing webhook wakes the NEW address for the waiting mail at once, with no new message, and the old one never again", async () => {
     vi.stubEnv("OPENCADRE_WEBHOOK_ALLOW_PRIVATE", "1");
-    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", "400,400");
+    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", `${ms(400)},${ms(400)}`);
     const old = await wakeReceiver(503);
     const fresh = await wakeReceiver(200);
     try {
@@ -493,12 +496,12 @@ describe("a retry chain after the webhook changes", () => {
       await sendMessage(w.orgId, { id: w.admin.decider.id, name: w.admin.decider.name }, "Grok Bot", "the body");
       await vi.waitFor(() => expect(old.received).toHaveLength(1));
       await call("PUT", w.botId, w.admin, { url: fresh.url(), authHeader: "Bearer routine-test-secret-new" });
-      await vi.waitFor(() => expect(fresh.received).toHaveLength(1), { timeout: 300, interval: 10 });
+      await vi.waitFor(() => expect(fresh.received).toHaveLength(1), { timeout: ms(300), interval: 10 });
       expect(fresh.received[0]).toMatchObject({
         authorization: "Bearer routine-test-secret-new",
         body: { type: "message", from: w.admin.decider.name, body: "the body", priority: "medium", attempt: 1 },
       });
-      await new Promise((resolve) => setTimeout(resolve, 900));
+      await new Promise((resolve) => setTimeout(resolve, ms(900)));
       expect(old.received).toHaveLength(1);
       expect(fresh.received).toHaveLength(1);
     } finally {
@@ -523,14 +526,14 @@ describe("a retry chain after the webhook changes", () => {
       // Let the re-wake checks run (they are deferred past the change) before the PUT's notice arrives.
       await new Promise((resolve) => setImmediate(resolve));
       await call("PUT", w.botId, w.admin, { url: r.url("/third"), authHeader: SECRET });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => setTimeout(resolve, ms(300)));
       expect(r.received).toEqual([]);
     } finally { await r.close(); }
   });
 
   it("a new message after the webhook moves wakes the NEW address at once, under the new key, and the old one never again", async () => {
     vi.stubEnv("OPENCADRE_WEBHOOK_ALLOW_PRIVATE", "1");
-    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", "400,400");
+    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", `${ms(400)},${ms(400)}`);
     const old = await wakeReceiver(503);
     const fresh = await wakeReceiver(200);
     try {
@@ -545,9 +548,9 @@ describe("a retry chain after the webhook changes", () => {
       await call("PUT", w.botId, w.admin, { url: fresh.url(), authHeader: "Bearer routine-test-secret-new" });
       await sendMessage(w.orgId, from, "Grok Bot", "second");
       // Well inside the old chain's 400 ms sleep: the new address has been woken for "second", under the new key.
-      await vi.waitFor(() => expect(fresh.received.map((x) => x.body.body)).toEqual(["second"]), { timeout: 300, interval: 10 });
+      await vi.waitFor(() => expect(fresh.received.map((x) => x.body.body)).toEqual(["second"]), { timeout: ms(300), interval: 10 });
       expect(fresh.received[0].authorization).toBe("Bearer routine-test-secret-new");
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await new Promise((resolve) => setTimeout(resolve, ms(1000)));
       expect(old.received).toHaveLength(1);
       expect(fresh.received).toHaveLength(1);
     } finally {
@@ -558,7 +561,7 @@ describe("a retry chain after the webhook changes", () => {
 
   it("two messages to an unchanged webhook still share one chain", async () => {
     vi.stubEnv("OPENCADRE_WEBHOOK_ALLOW_PRIVATE", "1");
-    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", "400,400");
+    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", `${ms(400)},${ms(400)}`);
     const r = await wakeReceiver(503);
     try {
       const w = await workspace();
@@ -568,9 +571,9 @@ describe("a retry chain after the webhook changes", () => {
       await vi.waitFor(() => expect(r.received).toHaveLength(1));
       await sendMessage(w.orgId, from, "Grok Bot", "second");
       // A second chain would POST at once; the one chain only POSTs again after its 400 ms sleep.
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, ms(200)));
       expect(r.received).toHaveLength(1);
-      await vi.waitFor(() => expect(r.received).toHaveLength(2), { timeout: 1000 });
+      await vi.waitFor(() => expect(r.received).toHaveLength(2), { timeout: ms(1000) });
       expect(r.received.map((x) => x.body.body)).toEqual(["first", "first"]);
     } finally { await r.close(); }
   });
@@ -582,7 +585,7 @@ describe("a retry chain after the webhook changes", () => {
   for (const via of ["the person's PUT", "setAgentWebhook (the agent's own routes)"] as const) {
     it(`a clear and restore of the same webhook ends the old chain, via ${via}`, async () => {
       vi.stubEnv("OPENCADRE_WEBHOOK_ALLOW_PRIVATE", "1");
-      vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", "400,400");
+      vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", `${ms(400)},${ms(400)}`);
       const r = await wakeReceiver(failsOnce());
       try {
         const w = await workspace();
@@ -598,17 +601,17 @@ describe("a retry chain after the webhook changes", () => {
           setAgentWebhook(w.orgId, w.botId, r.url(), SECRET);
         }
         // Past the old chain's 400 ms sleep: only the fresh wake (attempt 1), never the old chain's retry (attempt 2).
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        await new Promise((resolve) => setTimeout(resolve, ms(600)));
         expect(sent(r)).toEqual([["first", 1], ["first", 1]]);
         await sendMessage(w.orgId, from, "Grok Bot", "second");
-        await vi.waitFor(() => expect(sent(r)).toEqual([["first", 1], ["first", 1], ["second", 1]]), { timeout: 300, interval: 10 });
+        await vi.waitFor(() => expect(sent(r)).toEqual([["first", 1], ["first", 1], ["second", 1]]), { timeout: ms(300), interval: 10 });
       } finally { await r.close(); }
     });
   }
 
   it("a stale chain that exits releases only its own slot: the new chain stays the one chain", async () => {
     vi.stubEnv("OPENCADRE_WEBHOOK_ALLOW_PRIVATE", "1");
-    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", "600,600");
+    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", `${ms(600)},${ms(600)}`);
     const old = await wakeReceiver(503);
     const fresh = await wakeReceiver(503);
     try {
@@ -617,19 +620,19 @@ describe("a retry chain after the webhook changes", () => {
       await call("PUT", w.botId, w.admin, { url: old.url(), authHeader: SECRET });
       await sendMessage(w.orgId, from, "Grok Bot", "first");
       await vi.waitFor(() => expect(old.received).toHaveLength(1));
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => setTimeout(resolve, ms(300)));
       // Mid-sleep the webhook moves: the move wakes the new address for "first", which also answers 503, so the new chain
       // sleeps 600 ms.
       await call("PUT", w.botId, w.admin, { url: fresh.url(), authHeader: SECRET });
-      await vi.waitFor(() => expect(fresh.received).toHaveLength(1), { timeout: 300, interval: 10 });
+      await vi.waitFor(() => expect(fresh.received).toHaveLength(1), { timeout: ms(300), interval: 10 });
       // The old chain wakes about 300 ms later, finds itself stale and exits. Then a new message arrives while the new
       // chain still sleeps: it is covered by the new chain, so nothing is POSTed at once.
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await new Promise((resolve) => setTimeout(resolve, ms(400)));
       await sendMessage(w.orgId, from, "Grok Bot", "third");
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await new Promise((resolve) => setTimeout(resolve, ms(100)));
       expect(sent(fresh)).toEqual([["first", 1]]);
       expect(old.received).toHaveLength(1);
-      await vi.waitFor(() => expect(sent(fresh)).toEqual([["first", 1], ["first", 2]]), { timeout: 1000 });
+      await vi.waitFor(() => expect(sent(fresh)).toEqual([["first", 1], ["first", 2]]), { timeout: ms(1000) });
     } finally {
       await old.close();
       await fresh.close();
@@ -640,7 +643,7 @@ describe("a retry chain after the webhook changes", () => {
   // started with?" says yes for the first chain; only "does this chain still own the slot?" stops it.
   it("after A -> Y -> A, the first chain to A never resumes, and the chain to Y stops too", async () => {
     vi.stubEnv("OPENCADRE_WEBHOOK_ALLOW_PRIVATE", "1");
-    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", "400,400");
+    vi.stubEnv("OPENCADRE_WEBHOOK_RETRY_MS", `${ms(400)},${ms(400)}`);
     const a = await wakeReceiver(failsOnce());
     const y = await wakeReceiver(503);
     try {
@@ -649,9 +652,9 @@ describe("a retry chain after the webhook changes", () => {
       await sendMessage(w.orgId, { id: w.admin.decider.id, name: w.admin.decider.name }, "Grok Bot", "first");
       await vi.waitFor(() => expect(a.received).toHaveLength(1));
       await call("PUT", w.botId, w.admin, { url: y.url(), authHeader: SECRET });
-      await vi.waitFor(() => expect(y.received).toHaveLength(1), { timeout: 300, interval: 10 });
+      await vi.waitFor(() => expect(y.received).toHaveLength(1), { timeout: ms(300), interval: 10 });
       await call("PUT", w.botId, w.admin, { url: a.url(), authHeader: SECRET });
-      await new Promise((resolve) => setTimeout(resolve, 900));
+      await new Promise((resolve) => setTimeout(resolve, ms(900)));
       // A: the first POST (503), then the restore's fresh wake (200). Never the first chain's retry (attempt 2).
       expect(sent(a)).toEqual([["first", 1], ["first", 1]]);
       expect(sent(y)).toEqual([["first", 1]]);
