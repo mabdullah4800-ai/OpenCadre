@@ -45,7 +45,8 @@ describe("lookalike corpus: checkAgentName (create, rename, seed and member path
       outcome = "reject";
     }
     expect(outcome, label(c)).toBe(c.expect);
-    expect(performance.now() - started, "fast").toBeLessThan(50);
+    // Catches a name that is slow to check, not a slow machine: GitHub's Intel Mac runner took 63 and 83 ms.
+    expect(performance.now() - started, "fast").toBeLessThan(process.env.CI ? 500 : 50);
   });
 
   it("X23 and X24, the decomposed and composed forms of one name, are duplicates of each other", () => {
