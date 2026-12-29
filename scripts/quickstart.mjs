@@ -20,7 +20,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import net from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -66,10 +66,10 @@ Runs an OpenCadre hub on this computer and prints a link that signs you in to it
             OPENCADRE_DB_PATH for the second
   --email   who the link signs in (default: you@example.com; nothing is ever sent to it)
 With --setup it also creates your workspace, connects this computer's AI tools and opens the console:
-  --yes         do it without asking: risky commands wait for your OK, and AIs work together in the current folder
+  --yes         do it without asking. Risky commands wait for your OK, unless you chose otherwise before
   --folder      the folder your AIs work together in
   --no-connect  leave this computer's AI tools alone
-  --no-open     print the link without opening a browser`;
+  --no-open     do not open a browser`;
 
 function newest(path) {
   const st = statSync(path, { throwIfNoEntry: false });
@@ -212,23 +212,30 @@ async function signInLink() {
 if (setup) {
   const { firstRun, openBrowser, prompter } = await import("./setup.mjs");
   const interactive = !yes && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  // npm runs a script from the package's folder, and keeps the one the person was in here. Only for this script: every npm
+  // and npx passes both down to whatever it starts.
+  const cwd = (!PACKAGED && process.env.npm_lifecycle_event === "setup" && process.env.INIT_CWD) || process.cwd();
+  // Started from inside OpenCadre's own checkout, "this folder" is not the person's project, so none is offered.
+  const inCheckout = !PACKAGED && !relative(ROOT, cwd).startsWith("..") && !isAbsolute(relative(ROOT, cwd));
   // Nobody at the keyboard and no --yes: nothing on this computer is changed without someone saying so.
   const { notes } = await firstRun({
-    base: local, address, link: await signInLink(), ask: prompter({ interactive }), say, folder, connectTools: connect && (interactive || yes),
+    base: local, address, link: await signInLink(), ask: prompter({ interactive }), say, folder, cwd, fallback: inCheckout ? undefined : cwd,
+    connectTools: connect && (interactive || yes),
   });
   if (connect && !interactive && !yes) notes.push("Your AI tools were not connected, because nobody was there to ask. Run this again with --yes to connect them.");
-  const link = await signInLink();
   const opened = open && (interactive || yes);
+  const link = await signInLink();
   if (opened) openBrowser(link);
-  // The link is the person's sign-in, and a signed-in person can approve commands. When a program is reading this output,
-  // such as an AI that ran the command for someone, it goes to the browser only.
-  const showLink = !opened || Boolean(process.stdout.isTTY);
+  // The link is the person's sign-in, and a signed-in person can approve commands. So it is only ever shown on a terminal:
+  // when a program reads this output, such as an AI that ran the command for someone, it is not in it.
+  const signIn = process.stdout.isTTY ? `Open the console with this link. It works once and expires in 10 minutes:\n\n   ${link}`
+    : `${opened ? "The console is opening in your browser. If it does not, stop" : "To open the console, stop"} this and run it in your own terminal, which shows a sign-in link.`;
   say(`
 OpenCadre is running at ${address}. Only this computer can reach it.
 
 ${notes.map((note) => `- ${note}`).join("\n")}
 
-${showLink ? `Open the console with this link. It works once and expires in 10 minutes:\n\n   ${link}` : "The console is opening in your browser. If it does not, run this again with --no-open to get a link."}
+${signIn}
 
 Keep this window open: closing it stops OpenCadre. Your data stays in ${inMemory ? "memory only, and goes when it stops" : database}.
 Run ${COMMAND} again for a new link.`);

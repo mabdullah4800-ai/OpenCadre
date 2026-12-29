@@ -95,7 +95,7 @@ class CliError extends Error {
  * Saving is best-effort: a report that cannot be written changes neither the run's outcome nor its exit code, and the
  * output says so and points at --verbose. A --dry-run never gets here: it writes nothing, and prints everything.
  */
-function printReport({ home, name, title, full, short, verbose }) {
+function printReport({ home, name, title, full, short, verbose, json }) {
   const file = join(home, ".opencadre", name);
   let where;
   try {
@@ -116,7 +116,7 @@ function printReport({ home, name, title, full, short, verbose }) {
   } catch (err) {
     where = `The full report could not be saved to ${file} (${err.code ?? err.message})${verbose ? "" : "; run the same command with --verbose to see it"}.`;
   }
-  console.log([...(verbose ? full : short), "", where].join("\n"));
+  console.log(json ? JSON.stringify(json) : [...(verbose ? full : short), "", where].join("\n"));
 }
 
 /** The short form of a "Files written" list: how many, and whether (and how) the changed ones were backed up. The list
@@ -196,6 +196,7 @@ function parseCli() {
         upgrade: { type: "boolean" }, force: { type: "boolean" }, offline: { type: "boolean" },
         peek: { type: "boolean" }, seconds: { type: "string" }, priority: { type: "string" },
         policy: { type: "string" }, status: { type: "boolean" }, check: { type: "boolean" }, verbose: { type: "boolean" },
+        json: { type: "boolean" }, folder: { type: "string" },
       },
     });
   } catch (err) {
@@ -209,6 +210,18 @@ function parseCli() {
   // refused there rather than ignored.
   const verbose = Boolean(values.verbose);
   if (verbose && positionals[0] !== "connect" && !values.upgrade) throw new CliError(`--verbose applies to connect and connect --upgrade only.\n${USAGE}`, 2);
+  // --json and --folder: for a program that connects this computer for someone (scripts/setup.mjs). --json prints what was
+  // set up as one line of JSON instead of the report, which is still saved. --folder works as if started in that folder.
+  if ((values.json || values.folder !== undefined) && (positionals[0] !== "connect" || values.upgrade || values["dry-run"] || /^oc_/i.test(values.code ?? ""))) {
+    throw new CliError(`--json and --folder apply to connecting a computer only.\n${USAGE}`, 2);
+  }
+  if (values.folder !== undefined) {
+    try {
+      process.chdir(values.folder);
+    } catch {
+      throw new CliError(`--folder is not a folder this can open: ${values.folder}`, 2);
+    }
+  }
   // `update`: this computer's update policy and a manual check (PR-E1). Answered before everything else; it needs no
   // client and no code.
   if (positionals[0] === "update") {
@@ -262,7 +275,7 @@ function parseCli() {
     }
     if (values.project || values.replace) throw new CliError(`${values.project ? "--project" : "--replace"} needs a connect code.\n${USAGE}`, 2);
     return {
-      command: "connect-machine", code: undefined, client, homeOverride, home: homeOverride || homedir(), dryRun: Boolean(values["dry-run"]), verbose,
+      command: "connect-machine", code: undefined, client, homeOverride, home: homeOverride || homedir(), dryRun: Boolean(values["dry-run"]), verbose, json: Boolean(values.json),
       hub: values.hub ? values.hub.replace(/\/+$/, "") : undefined,
     };
   }
@@ -283,7 +296,7 @@ function parseCli() {
     if (client !== "auto" && !DEVICE_CLIENTS.includes(client)) throw new CliError(unsupportedMachineClient(client), 2);
     if (values.project) throw new CliError(`--project doesn't apply to a computer code: every chat on this computer gets its own identity, in the projects the workspace enables.\n${USAGE}`, 2);
     return {
-      command: "connect-machine", code: values.code, client, homeOverride, home: homeOverride || homedir(), dryRun: Boolean(values["dry-run"]), verbose,
+      command: "connect-machine", code: values.code, client, homeOverride, home: homeOverride || homedir(), dryRun: Boolean(values["dry-run"]), verbose, json: Boolean(values.json),
       hub: (values.hub || DEFAULT_HUB).replace(/\/+$/, ""),
     };
   }
@@ -1415,7 +1428,8 @@ async function connectMachine(opts) {
     ...(tools.includes("claude-code") ? ["  - Claude Code: next-turn mail was measured on a local hub. The Stop hook installs opencadre-wake.mjs with asyncRewake; that wiring does not prove idle wake. Idle wake in an interactive terminal and the current desktop app is not yet verified."] : []),
     ...(setup ? ["", "Codex inbox message:", "", `  ${setup.message}`] : []),
   ];
-  printReport({ home, name: "last-connect.txt", title: "opencadre connect", full: report(["Files written:", ...written.map((f) => `  ${f}`)]), short: report([filesLine(written)]), verbose: opts.verbose });
+  printReport({ home, name: "last-connect.txt", title: "opencadre connect", full: report(["Files written:", ...written.map((f) => `  ${f}`)]), short: report([filesLine(written)]), verbose: opts.verbose,
+    json: opts.json && { tools, folder: enabled?.name ?? null, notes: [...notes, ...(heldWarning ? [heldWarning.join("\n")] : [])] } });
   // Also on stderr, so a wrapper that keeps only stderr (or only shows it in red) still sees that the helpers were held.
   if (heldWarning) console.error(heldWarning.join("\n"));
 }

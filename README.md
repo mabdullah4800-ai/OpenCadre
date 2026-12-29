@@ -50,12 +50,13 @@ npm ci
 npm run setup
 ```
 
-This builds the hub and starts it at `http://localhost:8787`, for this computer only. Then it asks you three things: whether risky commands should wait for your OK, whether to connect the AI tools it found, and which folder they should work in. Any folder will do. It ends by opening the console, signed in.
+This builds the hub and starts it at `http://localhost:8787`, for this computer only. Then it asks you three things: whether risky commands should wait for your OK, whether to connect the AI tools it found, and which folder they should work in. Any folder will do. It ends by opening the console, signed in, and lists any tool it could not connect.
 
 Restart the tools it connected, then open a chat in that folder. In Codex, also trust the OpenCadre hooks under **Settings > Hooks**.
 
-- An AI can run it for you. `npm run setup -- --yes --folder ../my-project` asks nothing, and sets risky commands to wait for your OK.
-- If this computer's tools are already connected to another hub, they are left alone.
+- An AI can run it for you. `npm run setup -- --yes --folder ../my-project` asks nothing. Risky commands then wait for your OK, unless you already chose another setting. The AI never sees your sign-in link.
+- If any of this computer's tools already use another OpenCadre hub, all of them are left alone.
+- To add a tool you installed later, run it again. To add a folder, run it with `--folder`.
 - Ctrl-C stops the hub and keeps your data in `data/opencadre.db`. Run `npm run setup` again to start it and get a new sign-in link.
 - If another program is using the port, use `npm run setup -- --port 8788`.
 - To do each step yourself in the console, use `npm run quickstart` ([steps](./docs/quickstart.md)).

@@ -20,7 +20,8 @@
     "examples/hooks",
     "examples/opencode-plugin",
     "scripts/*.mjs",
-    "scripts/opencode-plugin"
+    "scripts/opencode-plugin",
+    "scripts/wake-daemon"
   ],
   "engines": {
     "node": ">=22"
