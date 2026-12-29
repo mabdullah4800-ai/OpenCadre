@@ -89,6 +89,39 @@ describe("the snapshot", () => {
     expect([...readProjectAllowlist({ hub: HUB, credential: CREDENTIAL, home })!.projects!]).toEqual(["github.com/acme/new"]);
   });
 
+  // Only Windows makes the refresh wait, so only there can another process write in the meantime.
+  it.runIf(process.platform === "win32")("what another process wrote during the wait is kept", async () => {
+    const home = homeWith(HUB);
+    const sync = (credential: string, projects: string[]) => syncProjectAllowlist({ hub: HUB, credential, home, fetchImpl: stubFetch(() => json(200, { projects })) });
+    const saved = (credential: string) => [...readProjectAllowlist({ hub: HUB, credential, home })!.projects!];
+    const file = allowlistFile(home);
+    await sync(CREDENTIAL, ["github.com/acme/old"]);
+    await sync(OTHER_CREDENTIAL, ["github.com/acme/other-old"]);
+    /** Starts a refresh while the file is held open, and has the holder write `during` before it lets go. */
+    const refreshDuring = async (during: string) => {
+      const holder = new Worker(
+        `const fs = require("node:fs"); const { workerData, parentPort } = require("node:worker_threads");
+         const fd = fs.openSync(workerData.file, "r"); parentPort.postMessage("open");
+         setTimeout(() => { fs.writeFileSync(workerData.file, workerData.during); fs.closeSync(fd); }, 150);`,
+        { eval: true, workerData: { file, during } },
+      );
+      const closed = new Promise((done) => holder.once("exit", done));
+      await new Promise((done, fail) => { holder.once("message", done); holder.once("error", fail); });
+      expect((await sync(CREDENTIAL, ["github.com/acme/ours"])).ok).toBe(true);
+      await closed;
+    };
+    const slots = () => JSON.parse(readFileSync(file, "utf8")) as Record<string, { fetchedAt: string; projects: string[] }>;
+    const [ours, other] = Object.keys(slots());
+
+    await refreshDuring(JSON.stringify({ ...slots(), [other]: { fetchedAt: new Date().toISOString(), projects: ["github.com/acme/other-new"] } }));
+    expect(saved(OTHER_CREDENTIAL), "another workspace's update was undone").toEqual(["github.com/acme/other-new"]);
+    expect(saved(CREDENTIAL)).toEqual(["github.com/acme/ours"]);
+
+    const later = new Date(Date.now() + 60_000).toISOString();
+    await refreshDuring(JSON.stringify({ ...slots(), [ours]: { fetchedAt: later, projects: ["github.com/acme/newest"] } }));
+    expect(saved(CREDENTIAL), "an older list replaced a newer one").toEqual(["github.com/acme/newest"]);
+  });
+
   it("a list that cannot be replaced is reported, and leaves no temp file", async () => {
     const home = homeWith(HUB);
     mkdirSync(path.join(allowlistFile(home), "in-the-way"), { recursive: true });

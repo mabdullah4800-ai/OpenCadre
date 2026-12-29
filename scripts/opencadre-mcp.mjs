@@ -790,7 +790,10 @@ function handleForward(message) {
 // last list; with none at all the hub is asked as before. An unlisted folder gets the not-enabled server from the
 // first message, and nothing that names it or its chat -- not even initialize -- goes to the hub (the refresh names none). stdin stays paused until its listener below
 // is attached, so nothing a client sends while this waits is lost.
-if (device && !named.key) await syncProjectAllowlist({ hub: device.hub, credential: device.credential });
+if (device && !named.key) {
+  const synced = await syncProjectAllowlist({ hub: device.hub, credential: device.credential });
+  if (synced.reason === "unwritable") diag("could not save the list of enabled projects; going by the last one saved");
+}
 /** How often a refused session may trigger another refresh of the list (see handleForward). */
 const ALLOWLIST_REFRESH_MS = Math.max(0, Number(process.env.OPENCADRE_ALLOWLIST_REFRESH_MS ?? 30_000));
 let allowlistRefreshedAt = Date.now();
