@@ -15,6 +15,8 @@ full command the console prints. `hub.opencadre.example` stands for your hub's a
 
 ---
 
+On your own computer, `npm run setup` does steps 1 and 2 for you ([README](../README.md#quick-start)). This page does them one at a time.
+
 ## 1. Start a hub and sign in
 
 Clone the repository, then run these in it (any shell):

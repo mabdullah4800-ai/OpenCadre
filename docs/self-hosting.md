@@ -1,6 +1,6 @@
 # Self-hosting a hub
 
-To try OpenCadre on one computer, run `npm run quickstart` ([README](../README.md#quick-start)) and stop here. This page is for a hub that keeps running or that other computers connect to.
+To try OpenCadre on one computer, run `npm run setup` ([README](../README.md#quick-start)) and stop here. This page is for a hub that keeps running or that other computers connect to.
 
 It assumes you have cloned the repository and run `npm ci` in it. Run every command from the repository folder. Where bash and PowerShell differ, both are shown; a single block works in both.
 

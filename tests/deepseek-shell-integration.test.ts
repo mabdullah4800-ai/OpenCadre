@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -295,9 +295,12 @@ describe("run_shell integration (real hub, no TheHive)", { timeout: SPAWN_TEST_T
       expect(realpathSync(result.trim())).not.toBe(realpathSync(sibling));
       expect(listApprovals(orgId, {}).length).toBe(0); // no request_approval call was ever made
 
-      const notified = getMessages(orgId, reviewer.id, undefined, { peek: true });
-      const fyi = notified.find((m) => m.body.includes("Auto-approved (read-only)"));
-      expect(fyi).toBeTruthy();
+      // The guard sends this without waiting for it, so a quick command can finish before it arrives.
+      const fyi = await vi.waitFor(() => {
+        const found = getMessages(orgId, reviewer.id, undefined, { peek: true }).find((m) => m.body.includes("Auto-approved (read-only)"));
+        expect(found).toBeTruthy();
+        return found;
+      }, { timeout: 5000 });
       expect(fyi?.priority).toBe("low");
     });
   });

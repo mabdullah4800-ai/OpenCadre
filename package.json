@@ -9,10 +9,27 @@
   },
   "bugs": "https://github.com/mabdullah4800-ai/OpenCadre/issues",
   "main": "dist/index.js",
+  "bin": {
+    "opencadre": "bin/opencadre.mjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "public",
+    "cli",
+    "examples/hooks",
+    "examples/opencode-plugin",
+    "scripts/*.mjs",
+    "scripts/opencode-plugin"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "tsc && node scripts/pack-cli.mjs",
     "start": "node dist/index.js",
     "quickstart": "node scripts/quickstart.mjs",
+    "setup": "node scripts/quickstart.mjs --setup",
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -25,7 +42,8 @@
     "verify:clients": "node scripts/verify-client-live.mjs all",
     "fleet-health": "node scripts/fleet-health-smoke.mjs",
     "migrate:postgres": "node scripts/migrate-to-postgres.mjs",
-    "migrate:postgres:dry-run": "node scripts/migrate-to-postgres.mjs --dry-run"
+    "migrate:postgres:dry-run": "node scripts/migrate-to-postgres.mjs --dry-run",
+    "package": "npm run build && npm pack"
   },
   "keywords": [
     "mcp",
